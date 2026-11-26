@@ -1,5 +1,5 @@
 import { generateIgnorePatterns } from '@totto2727/gitignore-patterns'
-import preset from '@totto2727/oxlint/typescript'
+import preset from '@totto2727/oxlint/preset/library'
 import { defineConfig } from 'vite-plus'
 
 const ignorePatterns = await generateIgnorePatterns(new URL('.', import.meta.url))
@@ -17,8 +17,9 @@ export default defineConfig({
     singleQuote: true,
   },
   lint: {
-    ...preset,
-    ignorePatterns: [...(preset.ignorePatterns ?? []), ...ignorePatterns],
+    env: { node: true },
+    extends: [preset],
+    ignorePatterns,
     options: { typeAware: true, typeCheck: true },
   },
   run: {

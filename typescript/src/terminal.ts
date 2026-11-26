@@ -40,10 +40,11 @@ export interface TerminalSession {
   wait: (timeout?: number) => Promise<TerminalObservation>
 }
 
+// oxlint-disable-next-line rules/require-tagged-error -- The public terminal error accepts a message and optional observation as positional arguments.
 export class TerminalError extends Error {
-  readonly observation: TerminalOutput | TerminalObservation | undefined
+  public readonly observation: TerminalOutput | TerminalObservation | undefined
 
-  constructor(message: string, observation?: TerminalOutput | TerminalObservation) {
+  public constructor(message: string, observation?: TerminalOutput | TerminalObservation) {
     super(message)
     this.name = 'TerminalError'
     this.observation = observation

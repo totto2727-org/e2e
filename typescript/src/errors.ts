@@ -1,7 +1,8 @@
+// oxlint-disable-next-line rules/require-tagged-error -- The public constructor accepts native ErrorOptions and preserves the native cause property.
 export class DockerError extends Error {
-  readonly statusCode: number | undefined
+  public readonly statusCode: number | undefined
 
-  constructor(message: string, statusCode?: number, options?: ErrorOptions) {
+  public constructor(message: string, statusCode?: number, options?: ErrorOptions) {
     super(message, options)
     this.statusCode = statusCode
     this.name = 'DockerError'

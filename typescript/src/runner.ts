@@ -8,8 +8,9 @@ import { DockerEnvironment } from './environment.ts'
 import type { Environment } from './environment.ts'
 import { dockerFailure } from './errors.ts'
 
+// oxlint-disable-next-line rules/require-tagged-error -- The public deadline error is a native Error subclass with a zero-argument constructor.
 export class DeadlineError extends Error {
-  constructor() {
+  public constructor() {
     super('Environment deadline exceeded')
     this.name = 'DeadlineError'
   }

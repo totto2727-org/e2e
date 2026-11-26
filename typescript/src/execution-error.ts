@@ -1,9 +1,10 @@
 import type { PartialResult } from './environment.ts'
 
+// oxlint-disable-next-line rules/require-tagged-error -- Consumers rely on the public positional constructor and native Error cause.
 export class ExecutionError extends Error {
-  readonly partialResult: PartialResult
+  public readonly partialResult: PartialResult
 
-  constructor(partialResult: PartialResult, cause: unknown) {
+  public constructor(partialResult: PartialResult, cause: unknown) {
     super('Command execution failed', { cause })
     this.partialResult = partialResult
     this.name = 'ExecutionError'

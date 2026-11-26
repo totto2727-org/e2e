@@ -1,9 +1,10 @@
-import preset from '@totto2727/oxlint/typescript'
+import preset from '@totto2727/oxlint/preset/library'
 import { defineConfig } from 'vite-plus'
 
 export default defineConfig({
   lint: {
-    ...preset,
+    env: { node: true },
+    extends: [preset],
     options: { typeAware: true, typeCheck: true },
   },
   pack: {
@@ -37,7 +38,7 @@ export default defineConfig({
     project: ['native'],
     projects: [
       { test: { include: ['test/native.test.ts'], name: 'native' } },
-      { test: { include: ['test/package.test.mjs'], name: 'package' } },
+      { test: { include: ['test/package.test.ts'], name: 'package' } },
       { test: { include: ['test/docker.test.ts'], name: 'docker', testTimeout: 125_000 } },
     ],
   },
