@@ -37,7 +37,10 @@ export default defineConfig({
   test: {
     project: ['native'],
     projects: [
-      { test: { include: ['test/native.test.ts'], name: 'native' } },
+      {
+        resolve: { alias: { '@totto2727/caseyard': `${import.meta.dirname}/src/caseyard.ts` } },
+        test: { include: ['test/native-*.test.ts'], name: 'native', setupFiles: ['test/native-backend.ts'] },
+      },
       { test: { include: ['test/package.test.ts'], name: 'package' } },
       { test: { include: ['test/docker.test.ts'], name: 'docker', testTimeout: 125_000 } },
     ],
