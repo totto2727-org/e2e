@@ -3,7 +3,7 @@ import { PassThrough, Readable } from 'node:stream'
 
 import tar from 'tar-stream'
 import * as testcontainers from 'testcontainers'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { DeadlineError, DockerError, installDriver, withTerminal, withEnvironment } from '../src/index.ts'
 import type { FilesystemSnapshot, TerminalSession, Command, Environment } from '../src/index.ts'
@@ -684,9 +684,7 @@ describe('scoped terminals', () => {
         controller.signal,
       ),
     ).rejects.toBe(reason)
-    if (!handle.session) {
-      throw new Error('Expected a terminal session')
-    }
+    assert(handle.session, 'Expected a terminal session')
     await expect(handle.session.observe()).rejects.toThrow('closed')
     expect(backend.container.stop).toHaveBeenCalledOnce()
     expect(backend.container.exec.mock.calls.some(([args]) => args[2]?.includes('"operation":"close"') === true)).toBe(
@@ -731,9 +729,7 @@ describe('scoped terminals', () => {
           return 42
         }),
       ).resolves.toBe(42)
-      if (!handle.session) {
-        throw new Error('Expected a terminal session')
-      }
+      assert(handle.session, 'Expected a terminal session')
       await expect(handle.session.observe()).rejects.toThrow('closed')
     })
     expect(backend.container.exec).toHaveBeenCalledWith(
@@ -877,13 +873,9 @@ describe('filesystem snapshots', () => {
     await driverScoped(async (env) => {
       const snapshot = await env.snapshot(['/link'])
       const [entry] = snapshot.entries
-      if (!entry) {
-        throw new Error('Expected one snapshot entry')
-      }
+      assert(entry, 'Expected one snapshot entry')
       const { state } = entry
-      if (state.kind !== 'symlink') {
-        throw new Error('Expected symlink')
-      }
+      assert(state.kind === 'symlink', 'Expected symlink')
       state.target.fill(1)
       expect(snapshot).toStrictEqual({
         entries: [{ path: '/link', state: { kind: 'symlink', target: Buffer.from([255, 10]) } }],
@@ -957,13 +949,9 @@ describe('filesystem snapshots', () => {
     await driverScoped(async (env) => {
       const snapshot = await env.snapshot(['/file'])
       const [entry] = snapshot.entries
-      if (!entry) {
-        throw new Error('Expected one snapshot entry')
-      }
+      assert(entry, 'Expected one snapshot entry')
       const { state } = entry
-      if (state.kind !== 'file') {
-        throw new Error('Expected file')
-      }
+      assert(state.kind === 'file', 'Expected file')
       state.bytes.fill(2)
       expect(snapshot).toStrictEqual({
         entries: [{ path: '/file', state: { bytes: Buffer.from([0, 255]), kind: 'file' } }],
