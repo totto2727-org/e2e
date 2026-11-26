@@ -94,16 +94,16 @@ export class DockerEnvironment implements Environment {
     registerDriverWriter(this, async (path, bytes) => {
       await this.write(path, bytes, driverFileMode)
     })
-    registerDriverCleanup(this, async (command, cleanupSignal) => await this.execute(command, cleanupSignal))
+    registerDriverCleanup(this, async (command, cleanupSignal) => this.execute(command, cleanupSignal))
   }
 
   public async snapshot(paths: Readonly<string[]>): Promise<FilesystemSnapshot> {
     this.signal.throwIfAborted()
-    return await captureSnapshot(this, paths)
+    return captureSnapshot(this, paths)
   }
 
   public async run(command: Command): Promise<Result> {
-    return await this.execute(command, this.signal)
+    return this.execute(command, this.signal)
   }
 
   private async execute(command: Command, signal: AbortSignal): Promise<Result> {

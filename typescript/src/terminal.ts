@@ -229,34 +229,34 @@ export const withTerminal = async <T>(
   const session: TerminalSession = Object.freeze({
     async expect(channel: unknown, data: Uint8Array, seconds = timeout) {
       if (channel !== 'stdout' && channel !== 'terminal') {
-        return await Promise.reject(new TypeError('Invalid terminal channel'))
+        throw new TypeError('Invalid terminal channel')
       }
       if (!(data instanceof Uint8Array) || !data.length) {
-        return await Promise.reject(new TypeError('Expected nonempty bytes'))
+        throw new TypeError('Expected nonempty bytes')
       }
-      return await request('expect', { channel, data: [...data], timeout: duration(seconds) })
+      return request('expect', { channel, data: [...data], timeout: duration(seconds) })
     },
-    observe: async () => await request('observe'),
+    observe: async () => request('observe'),
     async resize(height: number, width: number) {
       geometry(height, width)
-      return await request('resize', { columns: width, rows: height })
+      return request('resize', { columns: width, rows: height })
     },
     async send(data: Uint8Array) {
       if (!(data instanceof Uint8Array)) {
-        return await Promise.reject(new TypeError('Terminal input must be bytes'))
+        throw new TypeError('Terminal input must be bytes')
       }
       if (pipeInput) {
-        return await Promise.reject(new TypeError('Cannot send terminal input when stdin is a pipe'))
+        throw new TypeError('Cannot send terminal input when stdin is a pipe')
       }
-      return await request('send', { data: [...data] })
+      return request('send', { data: [...data] })
     },
     async signal(name: TerminalSignal) {
       if (!['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGKILL', 'SIGUSR1', 'SIGUSR2'].includes(name)) {
-        return await Promise.reject(new TypeError('Unsupported terminal signal'))
+        throw new TypeError('Unsupported terminal signal')
       }
-      return await request('signal', { name })
+      return request('signal', { name })
     },
-    wait: async (seconds = timeout) => await request('wait', { timeout: duration(seconds) }),
+    wait: async (seconds = timeout) => request('wait', { timeout: duration(seconds) }),
   })
   const errors: unknown[] = []
   try {
