@@ -30,8 +30,8 @@ beforeAll(async () => {
 afterAll(async () => {
   expectFixture(identities.length).toBeGreaterThan(0)
   expectFixture(new Set(identities).size).toBe(identities.length)
-  expectFixture(await containers()).toStrictEqual(fixture.baseline)
-  expectFixture(await docker('image', 'inspect', '--format', '{{.Id}}', image)).toBe(fixture.imageID)
+  await expectFixture(containers()).resolves.toStrictEqual(fixture.baseline)
+  await expectFixture(docker('image', 'inspect', '--format', '{{.Id}}', image)).resolves.toBe(fixture.imageID)
 }, 30_000)
 
 const checkIdentity = async (env: Environment, expectedImageID = fixture.imageID): Promise<void> => {
@@ -41,7 +41,7 @@ const checkIdentity = async (env: Environment, expectedImageID = fixture.imageID
   const id = hostname.stdout.trim()
   expectFixture(id).toMatch(/^[a-f0-9]{12}$/u)
   identities.push(id)
-  expectFixture(await docker('inspect', '--format', '{{.Image}}', id)).toBe(expectedImageID)
+  await expectFixture(docker('inspect', '--format', '{{.Image}}', id)).resolves.toBe(expectedImageID)
 }
 
 const installFixtureDriver = async (env: Environment): Promise<void> => {
@@ -109,7 +109,7 @@ test.concurrent('separate streams', async ({ expect, signal }) => {
       await checkIdentity(env)
       expect(
         await env.run({
-          args: ['sh', '-c', 'printf "%s:%s\\n" "$HOME" "$PWD"; printf "diagnostic\\n" >&2; exit 7'],
+          args: ['sh', '-c', String.raw`printf "%s:%s\n" "$HOME" "$PWD"; printf "diagnostic\n" >&2; exit 7`],
           env: ['HOME=/workspace/synthetic-home'],
           workingDir: '/workspace',
         }),
@@ -267,7 +267,9 @@ test.concurrent('filesystem snapshots preserve arbitrary literal link target byt
     async (env) => {
       await checkIdentity(env)
       await installFixtureDriver(env)
-      expect(await env.run({ args: ['sh', '-c', 'ln -s "$(printf "\\377")" /workspace/raw-link'] })).toEqual(empty)
+      expect(await env.run({ args: ['sh', '-c', String.raw`ln -s "$(printf "\377")" /workspace/raw-link`] })).toEqual(
+        empty,
+      )
       const observedSnapshot = await env.snapshot(['/workspace/raw-link'])
       expect(observedSnapshot.entries).toEqual([
         { path: '/workspace/raw-link', state: { kind: 'symlink', target: Buffer.from([255]) } },
@@ -329,7 +331,7 @@ test.concurrent('terminal finite pipe input reports unread bytes and application
       })
       await withTerminal(
         env,
-        { args: ['sh', '-c', 'printf "\\377"; printf "ready" >&2; exit 7'] },
+        { args: ['sh', '-c', String.raw`printf "\377"; printf "ready" >&2; exit 7`] },
         { input },
         async (session) => {
           const done = await session.wait()
@@ -365,12 +367,17 @@ test.concurrent('non-root images install executable drivers without changing ord
       expect(observedSnapshot.entries).toEqual([
         { path: '/tmp/nonroot-file', state: { bytes: Buffer.from([0, 255]), kind: 'file' } },
       ])
-      await withTerminal(env, { args: ['sh', '-c', 'printf "\\377"; printf nonroot >&2'] }, {}, async (terminal) => {
-        const result = await terminal.wait()
-        expect(result.stdout).toEqual(Buffer.from([255]))
-        expect(result.terminal).toEqual(Buffer.from('nonroot'))
-        expect(result.status).toEqual({ code: 0, kind: 'exited' })
-      })
+      await withTerminal(
+        env,
+        { args: ['sh', '-c', String.raw`printf "\377"; printf nonroot >&2`] },
+        {},
+        async (terminal) => {
+          const result = await terminal.wait()
+          expect(result.stdout).toEqual(Buffer.from([255]))
+          expect(result.terminal).toEqual(Buffer.from('nonroot'))
+          expect(result.status).toEqual({ code: 0, kind: 'exited' })
+        },
+      )
     },
     signal,
   )

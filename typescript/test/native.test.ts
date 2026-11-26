@@ -715,7 +715,7 @@ describe('scoped terminals', () => {
       await expect(
         withTerminal(env, { args: ['tool', ''], env: ['A=b=c'], workingDir: '/workspace' }, {}, async (session) => {
           handle.session = session
-          expect(await session.observe()).toStrictEqual({
+          await expect(session.observe()).resolves.toStrictEqual({
             ...terminalObservation,
             stdout: Buffer.from([0, 255, 27]),
             terminal: Buffer.from([27, 91, 65]),
@@ -997,8 +997,8 @@ describe('filesystem snapshots', () => {
       driverResult([{ data: [0, 255], kind: 'file', path: '/file', target: [] }]),
     )
     await driverScoped(async (env) => {
-      expect(await env.snapshot(['/file'])).not.toStrictEqual({ entries: [entry] })
-      expect(await env.snapshot(['/file'])).not.toStrictEqual({ entries: [] })
+      await expect(env.snapshot(['/file'])).resolves.not.toStrictEqual({ entries: [entry] })
+      await expect(env.snapshot(['/file'])).resolves.not.toStrictEqual({ entries: [] })
     })
   })
 
@@ -1008,7 +1008,7 @@ describe('filesystem snapshots', () => {
       driverResult([{ data: [], kind: 'symlink', path: '/link', target: [255] }]),
     )
     await driverScoped(async (env) => {
-      expect(await env.snapshot(['/link'])).not.toStrictEqual({
+      await expect(env.snapshot(['/link'])).resolves.not.toStrictEqual({
         entries: [{ path: '/link', state: { kind: 'symlink', target: Buffer.from([254]) } }],
       })
     })
