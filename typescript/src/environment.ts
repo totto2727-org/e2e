@@ -56,6 +56,14 @@ export const validateCommand = (command: Command): void => {
   })
 }
 
+export const parseEnvironmentEntry = (entry: string): [string, string] => {
+  const [name = '', ...values] = entry.split('=')
+  if (!name || !values.length) {
+    throw new TypeError('Environment entries must use NAME=value')
+  }
+  return [name, values.join('=')]
+}
+
 export interface Environment {
   readonly signal: AbortSignal
   run: (command: Command) => Promise<Result>
@@ -83,6 +91,45 @@ const driverFileMode = 0o755
 const successfulExitCode = 0
 const falsePredicateExitCode = 1
 const readlinkTerminator = '\n'
+export const minimumApplicationExitCode = 0
+
+const expectedArchiveFileCount = 1
+const readArchiveFile = async (archive: NodeJS.ReadableStream, signal: AbortSignal): Promise<Buffer> => {
+  const extract = tar.extract()
+  const files: Buffer[] = []
+  const observation = { invalid: false }
+  extract.on('entry', (header, stream, next) => {
+    if (header.type !== 'file') {
+      observation.invalid = true
+    }
+    const chunks: Buffer[] = []
+    stream.on('data', (chunk: unknown) => {
+      if (!(chunk instanceof Uint8Array)) {
+        extract.destroy(new DockerError('Expected archive byte stream'))
+        return
+      }
+      chunks.push(Buffer.from(chunk))
+    })
+    stream.on('error', (error: Error) => {
+      extract.destroy(error)
+    })
+    stream.on('end', () => {
+      files.push(Buffer.concat(chunks))
+      next()
+    })
+  })
+  try {
+    await pipeline(archive, extract, { signal })
+    const [file] = files
+    if (observation.invalid || files.length !== expectedArchiveFileCount || file === undefined) {
+      throw new DockerError('Expected one regular file in Docker archive')
+    }
+    return file
+  } catch (error) {
+    signal.throwIfAborted()
+    throw error
+  }
+}
 
 export class DockerEnvironment implements Environment {
   private readonly container: StartedTestContainer
@@ -108,15 +155,7 @@ export class DockerEnvironment implements Environment {
 
   private async execute(command: Command, signal: AbortSignal): Promise<Result> {
     validateCommand(command)
-    const env = Object.fromEntries(
-      (command.env ?? []).map((entry) => {
-        const separator = entry.indexOf('=')
-        if (separator < 1) {
-          throw new TypeError('Environment entries must use NAME=value')
-        }
-        return [entry.slice(0, separator), entry.slice(separator + 1)]
-      }),
-    )
+    const env = Object.fromEntries((command.env ?? []).map((entry) => parseEnvironmentEntry(entry)))
     try {
       signal.throwIfAborted()
       const result = await untilCancelled(
@@ -126,7 +165,7 @@ export class DockerEnvironment implements Environment {
         }),
         signal,
       )
-      if (!Number.isInteger(result.exitCode) || result.exitCode < 0) {
+      if (!Number.isInteger(result.exitCode) || result.exitCode < minimumApplicationExitCode) {
         throw new DockerError('Testcontainers did not report an application exit code')
       }
       return { exitCode: result.exitCode, stderr: result.stderr, stdout: result.stdout }
@@ -174,41 +213,7 @@ export class DockerEnvironment implements Environment {
         throw dockerFailure(error)
       }
     }
-    const archive = await readArchive()
-    const extract = tar.extract()
-    const files: Buffer[] = []
-    const observation = { invalid: false }
-    extract.on('entry', (header, stream, next) => {
-      if (header.type !== 'file') {
-        observation.invalid = true
-      }
-      const chunks: Buffer[] = []
-      stream.on('data', (chunk: unknown) => {
-        if (!(chunk instanceof Uint8Array)) {
-          extract.destroy(new DockerError('Expected archive byte stream'))
-          return
-        }
-        chunks.push(Buffer.from(chunk))
-      })
-      stream.on('error', (error: Error) => {
-        extract.destroy(error)
-      })
-      stream.on('end', () => {
-        files.push(Buffer.concat(chunks))
-        next()
-      })
-    })
-    try {
-      await pipeline(archive, extract, { signal: this.signal })
-      const [file] = files
-      if (observation.invalid || files.length !== 1 || file === undefined) {
-        throw new DockerError('Expected one regular file in Docker archive')
-      }
-      return file
-    } catch (error) {
-      this.signal.throwIfAborted()
-      throw error
-    }
+    return readArchiveFile(await readArchive(), this.signal)
   }
 
   private async probe(flag: string, path: string): Promise<boolean> {

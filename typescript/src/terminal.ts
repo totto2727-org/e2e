@@ -1,13 +1,16 @@
 import { invokeDriver, DriverError, driverRecord as record, driverBytes as bytes } from './driver.ts'
 import type { DriverInvocation } from './driver.ts'
-import { validateCommand } from './environment.ts'
+import { minimumApplicationExitCode, parseEnvironmentEntry, validateCommand } from './environment.ts'
 import type { Command, Environment } from './environment.ts'
 
 const defaultRows = 40
 const defaultColumns = 120
 const defaultTimeoutSeconds = 50
 const maxTimeoutSeconds = 60
+const timeoutLowerBoundSeconds = 0
+const minDimension = 1
 const maxDimension = 65_535
+const firstSignalNumber = 1
 const cleanupTimeoutMs = 30_000
 
 export type TerminalChannel = 'stdout' | 'terminal'
@@ -92,7 +95,7 @@ const terminalStatus = (status: Record<string, unknown>): TerminalStatus => {
     !('signal' in status) &&
     typeof status['code'] === 'number' &&
     Number.isInteger(status['code']) &&
-    status['code'] >= 0
+    status['code'] >= minimumApplicationExitCode
   ) {
     return { code: status['code'], kind: 'exited' }
   }
@@ -101,7 +104,7 @@ const terminalStatus = (status: Record<string, unknown>): TerminalStatus => {
     !('code' in status) &&
     typeof status['signal'] === 'number' &&
     Number.isInteger(status['signal']) &&
-    status['signal'] > 0
+    status['signal'] >= firstSignalNumber
   ) {
     return { kind: 'signaled', signal: status['signal'] }
   }
@@ -126,14 +129,14 @@ const observation = (value: unknown): TerminalObservation => {
 }
 
 const duration = (value: number): number => {
-  if (!Number.isFinite(value) || value <= 0 || value > maxTimeoutSeconds) {
+  if (!Number.isFinite(value) || value <= timeoutLowerBoundSeconds || value > maxTimeoutSeconds) {
     throw new TypeError('Terminal timeout must be in (0, 60] seconds')
   }
   return value
 }
 
 const geometry = (rows: number, columns: number): void => {
-  if (![rows, columns].every((value) => Number.isInteger(value) && value >= 1 && value <= maxDimension)) {
+  if (![rows, columns].every((value) => Number.isInteger(value) && value >= minDimension && value <= maxDimension)) {
     throw new TypeError('Terminal rows and columns must be integers in 1..65535')
   }
 }
@@ -186,9 +189,7 @@ export const withTerminal = async <T>(
   validateCommand(command)
   // Validate environment entries before a session can be created.
   Iterator.from(command.env ?? []).forEach((entry) => {
-    if (entry.indexOf('=') < 1) {
-      throw new TypeError('Environment entries must use NAME=value')
-    }
+    parseEnvironmentEntry(entry)
   })
   const rows = options.rows ?? defaultRows
   const columns = options.columns ?? defaultColumns

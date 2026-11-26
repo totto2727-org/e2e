@@ -5,6 +5,7 @@ const installing = new WeakSet<Environment>()
 const writers = new WeakMap<Environment, (path: string, bytes: Uint8Array) => Promise<void>>()
 const cleanupExecutors = new WeakMap<Environment, (command: Command, signal: AbortSignal) => Promise<Result>>()
 const successfulExitCode = 0
+const minByteValue = 0
 const maxByteValue = 255
 
 export const registerDriverCleanup = (
@@ -79,7 +80,8 @@ export const driverBytes = (value: unknown): Buffer => {
   if (
     !Array.isArray(value) ||
     !value.every(
-      (item: unknown) => typeof item === 'number' && Number.isInteger(item) && item >= 0 && item <= maxByteValue,
+      (item: unknown) =>
+        typeof item === 'number' && Number.isInteger(item) && item >= minByteValue && item <= maxByteValue,
     )
   ) {
     throw new Error('Invalid driver byte array')

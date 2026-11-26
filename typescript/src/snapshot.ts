@@ -31,6 +31,35 @@ const snapshot = (entries: FilesystemSnapshot['entries']): FilesystemSnapshot =>
     },
   })
 
+const decodeSnapshotState = (state: Record<string, unknown>): FileState => {
+  const data = driverBytes(state['data'])
+  const target = driverBytes(state['target'])
+  switch (state['kind']) {
+    case 'missing':
+    case 'directory': {
+      if (data.length || target.length) {
+        throw new Error('Invalid snapshot state payload')
+      }
+      return { kind: state['kind'] }
+    }
+    case 'file': {
+      if (target.length) {
+        throw new Error('Invalid regular file target')
+      }
+      return { bytes: data, kind: 'file' }
+    }
+    case 'symlink': {
+      if (data.length) {
+        throw new Error('Invalid symbolic link content')
+      }
+      return { kind: 'symlink', target }
+    }
+    default: {
+      throw new Error('Unsupported snapshot state')
+    }
+  }
+}
+
 export const captureSnapshot = async (
   environment: Environment,
   paths: Readonly<string[]>,
@@ -53,32 +82,7 @@ export const captureSnapshot = async (
     if (state['path'] !== path) {
       throw new Error('Invalid snapshot path')
     }
-    const data = driverBytes(state['data'])
-    const target = driverBytes(state['target'])
-    switch (state['kind']) {
-      case 'missing':
-      case 'directory': {
-        if (data.length || target.length) {
-          throw new Error('Invalid snapshot state payload')
-        }
-        return { path, state: { kind: state['kind'] } }
-      }
-      case 'file': {
-        if (target.length) {
-          throw new Error('Invalid regular file target')
-        }
-        return { path, state: { bytes: data, kind: 'file' } }
-      }
-      case 'symlink': {
-        if (data.length) {
-          throw new Error('Invalid symbolic link content')
-        }
-        return { path, state: { kind: 'symlink', target } }
-      }
-      default: {
-        throw new Error('Unsupported snapshot state')
-      }
-    }
+    return { path, state: decodeSnapshotState(state) }
   })
   return snapshot(entries)
 }
