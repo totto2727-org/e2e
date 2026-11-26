@@ -14,9 +14,9 @@ import type { FilesystemSnapshot } from './snapshot.ts'
 export type PathKind = 'missing' | 'file' | 'directory' | 'symlink' | 'other'
 
 export interface Command {
-  args: readonly string[]
+  args: Readonly<string[]>
   workingDir?: string
-  env?: readonly string[]
+  env?: Readonly<string[]>
 }
 export interface Result {
   exitCode: number
@@ -63,7 +63,7 @@ export interface Environment {
   readFile: (path: string) => Promise<Buffer>
   pathKind: (path: string) => Promise<PathKind>
   readSymlink: (path: string) => Promise<string>
-  snapshot: (paths: readonly string[]) => Promise<FilesystemSnapshot>
+  snapshot: (paths: Readonly<string[]>) => Promise<FilesystemSnapshot>
 }
 
 const closeLateArchive = async (copying: Promise<NodeJS.ReadableStream>): Promise<void> => {

@@ -2,10 +2,10 @@ import { invokeDriver, driverRecord, driverBytes } from './driver.ts'
 import type { Environment } from './environment.ts'
 
 export type FileState =
-  | { readonly kind: 'missing' }
-  | { readonly kind: 'file'; readonly bytes: Buffer }
-  | { readonly kind: 'directory' }
-  | { readonly kind: 'symlink'; readonly target: Buffer }
+  | Readonly<{ kind: 'missing' }>
+  | Readonly<{ kind: 'file'; bytes: Buffer }>
+  | Readonly<{ kind: 'directory' }>
+  | Readonly<{ kind: 'symlink'; target: Buffer }>
 
 export interface SnapshotEntry {
   readonly path: string
@@ -14,7 +14,7 @@ export interface SnapshotEntry {
 
 /** Plain captured state. File and link-target buffers are detached on every read. */
 export interface FilesystemSnapshot {
-  readonly entries: readonly SnapshotEntry[]
+  readonly entries: Readonly<SnapshotEntry[]>
 }
 
 const copyState = (state: FileState): FileState => {

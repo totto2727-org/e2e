@@ -12,9 +12,9 @@ const cleanupTimeoutMs = 30_000
 export type TerminalChannel = 'stdout' | 'terminal'
 export type TerminalSignal = 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'SIGQUIT' | 'SIGKILL' | 'SIGUSR1' | 'SIGUSR2'
 export type TerminalStatus =
-  | { readonly kind: 'running' }
-  | { readonly kind: 'exited'; readonly code: number }
-  | { readonly kind: 'signaled'; readonly signal: number }
+  | Readonly<{ kind: 'running' }>
+  | Readonly<{ kind: 'exited'; code: number }>
+  | Readonly<{ kind: 'signaled'; signal: number }>
 
 export interface TerminalOutput {
   readonly stdout: Buffer
@@ -25,8 +25,8 @@ export interface TerminalObservation extends TerminalOutput {
   readonly unreadInput: Buffer
   readonly status: TerminalStatus
   readonly termiosRestored: boolean
-  readonly initialTermios: readonly (number | readonly number[])[]
-  readonly currentTermios: readonly (number | readonly number[])[]
+  readonly initialTermios: Readonly<(number | Readonly<number[]>)[]>
+  readonly currentTermios: Readonly<(number | Readonly<number[]>)[]>
 }
 
 export interface TerminalOptions {
