@@ -19,7 +19,12 @@ export const registerDriverWriter = (
   writers.set(environment, write)
 }
 
-/** Stage a caller-built Linux driver inside this environment. The container owns its lifetime. */
+/**
+ * Stage a caller-built Linux driver inside this environment. The container owns its lifetime.
+ *
+ * @param {Environment} environment Caseyard container that receives the driver.
+ * @param {Uint8Array} executable Bytes of the Linux executable for the container architecture.
+ */
 export const installDriver = async (environment: Environment, executable: Uint8Array): Promise<void> => {
   if (!(executable instanceof Uint8Array) || executable.length === 0) {
     throw new TypeError('Driver executable must be nonempty bytes')
@@ -86,12 +91,16 @@ const decodeResponse = (result: Result): unknown => {
   }
 }
 
+export interface DriverInvocation {
+  request: object
+  command?: Command
+  cleanupSignal?: AbortSignal
+}
+
 export const invokeDriver = async (
   environment: Environment,
   mode: 'snapshot' | 'start' | 'request',
-  request: object,
-  command?: Command,
-  cleanupSignal?: AbortSignal,
+  { request, command, cleanupSignal }: DriverInvocation,
 ): Promise<unknown> => {
   const signal = cleanupSignal ?? environment.signal
   signal.throwIfAborted()

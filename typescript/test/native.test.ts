@@ -308,20 +308,16 @@ describe('environment cleanup and concurrency', () => {
   })
 
   test('does not add a fixed concurrency queue', async () => {
-    const ready = Promise.withResolvers<true>()
+    const ready = Array.from({ length: 3 }, () => Promise.withResolvers<true>())
     const release = Promise.withResolvers<true>()
-    const entered: undefined[] = []
-    const scopes = Array.from({ length: 3 }, async () => {
+    const scopes = ready.map(async ({ resolve }) => {
       await scoped(async () => {
-        entered.push(undefined)
-        if (entered.length === 3) {
-          ready.resolve(true)
-        }
+        resolve(true)
         await release.promise
       })
     })
-    await ready.promise
-    expect(entered).toHaveLength(3)
+    await Promise.all(ready.map(async ({ promise }) => promise))
+    expect(backend.start).toHaveBeenCalledTimes(3)
     release.resolve(true)
     await Promise.all(scopes)
   })
@@ -403,7 +399,7 @@ describe('archive validation and transfer failures', () => {
     expect.hasAssertions()
     backend.container.copyArchiveFromContainer.mockResolvedValue(Readable.from([Buffer.from('not a tar archive')]))
     await scoped(async (env) => {
-      await expect(env.readFile('/file')).rejects.toThrow()
+      await expect(env.readFile('/file')).rejects.toBeInstanceOf(Error)
     })
   })
 })
@@ -798,21 +794,15 @@ describe('scoped terminals', () => {
 
   test('retains callback and close failures together', async () => {
     expect.hasAssertions()
-    backend.container.exec.mockImplementation(
-      async (args) =>
-        await Promise.resolve(
-          args[1] === 'start'
-            ? driverResult({ path: '/tmp/caseyard-pty-test/socket' })
-            : {
-                ...empty,
-                exitCode: 1,
-                output: '',
-                stdout: JSON.stringify({ error: 'close failed', observation: null, ok: false }),
-              },
-        ),
-    )
     const cause = new Error('callback failure')
     await driverScoped(async (env) => {
+      backend.container.exec.mockResolvedValueOnce(driverResult({ path: '/tmp/caseyard-pty-test/socket' }))
+      backend.container.exec.mockResolvedValueOnce({
+        ...empty,
+        exitCode: 1,
+        output: '',
+        stdout: JSON.stringify({ error: 'close failed', observation: null, ok: false }),
+      })
       await expect(withTerminal(env, { args: ['tool'] }, {}, async () => failedAction(cause))).rejects.toMatchObject({
         errors: [cause, expect.objectContaining({ message: 'close failed', name: 'TerminalError' })],
         name: 'AggregateError',
@@ -862,7 +852,7 @@ describe('scoped terminals', () => {
     terminalBackend(value)
     await driverScoped(async (env) => {
       await withTerminal(env, { args: ['tool'] }, {}, async (session) => {
-        await expect(session.observe()).rejects.toThrow()
+        await expect(session.observe()).rejects.toThrow(/^(?:Invalid terminal |Invalid driver byte array)/u)
       })
     })
   })
@@ -929,7 +919,9 @@ describe('filesystem snapshots', () => {
     expect.hasAssertions()
     backend.container.exec.mockResolvedValue(driverResult([entry]))
     await driverScoped(async (env) => {
-      await expect(env.snapshot(['/path'])).rejects.toThrow()
+      await expect(env.snapshot(['/path'])).rejects.toThrow(
+        /^(?:Unsupported snapshot state|Invalid snapshot |Invalid driver byte array)/u,
+      )
     })
   })
 
@@ -1071,7 +1063,7 @@ describe('filesystem snapshots', () => {
       expect.hasAssertions()
       backend.container.exec.mockResolvedValue(driverResult(JSON.parse(stdout)))
       await driverScoped(async (env) => {
-        await expect(env.snapshot(['/path'])).rejects.toThrow()
+        await expect(env.snapshot(['/path'])).rejects.toThrow(/^Invalid snapshot (?:classification response|path)$/u)
       })
     },
   )

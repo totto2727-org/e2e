@@ -80,7 +80,14 @@ const stopLate = async (starting: Promise<StartedTestContainer>): Promise<void> 
   }
 }
 
-/** Run caller-owned test code in one fresh Testcontainers container. */
+/**
+ * Run caller-owned test code in one fresh Testcontainers container.
+ *
+ * @param {string} image Name of a local Docker image.
+ * @param {(environment: Environment) => Promise<T>} action Callback that uses the container.
+ * @param {AbortSignal} [signal] Optional caller cancellation signal.
+ * @returns {Promise<T>} Callback result after container cleanup.
+ */
 export const withEnvironment = async <T>(
   image: string,
   action: (environment: Environment) => Promise<T>,

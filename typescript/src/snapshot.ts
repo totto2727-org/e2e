@@ -44,7 +44,7 @@ export const captureSnapshot = async (
   if (!ordered.length) {
     return snapshot([])
   }
-  const states = await invokeDriver(environment, 'snapshot', { paths: ordered })
+  const states = await invokeDriver(environment, 'snapshot', { request: { paths: ordered } })
   if (!Array.isArray(states) || states.length !== ordered.length) {
     throw new Error('Invalid snapshot classification response')
   }

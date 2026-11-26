@@ -1,4 +1,5 @@
 import { invokeDriver, DriverError, driverRecord as record, driverBytes as bytes } from './driver.ts'
+import type { DriverInvocation } from './driver.ts'
 import { validateCommand } from './environment.ts'
 import type { Command, Environment } from './environment.ts'
 
@@ -140,12 +141,10 @@ const geometry = (rows: number, columns: number): void => {
 const invoke = async (
   environment: Environment,
   mode: 'start' | 'request',
-  request: object,
-  command?: Command,
-  cleanupSignal?: AbortSignal,
+  invocation: DriverInvocation,
 ): Promise<unknown> => {
   try {
-    return await invokeDriver(environment, mode, request, command, cleanupSignal)
+    return await invokeDriver(environment, mode, invocation)
   } catch (error) {
     if (!(error instanceof DriverError)) {
       throw error
@@ -164,7 +163,15 @@ const callbackValue = <T>(result: { value: T } | undefined): T => {
   return result.value
 }
 
-/** Own one Linux terminal session for the callback, then close and invalidate its handle. */
+/**
+ * Own one Linux terminal session for the callback, then close and invalidate its handle.
+ *
+ * @param {Environment} environment Container scope with a driver installed.
+ * @param {Command} command Command to run in the terminal.
+ * @param {TerminalOptions} options Terminal size, input, and timeout.
+ * @param {(terminal: TerminalSession) => Promise<T>} action Callback that uses the session.
+ * @returns {Promise<T>} Callback result after terminal cleanup.
+ */
 export const withTerminal = async <T>(
   environment: Environment,
   command: Command,
@@ -187,18 +194,16 @@ export const withTerminal = async <T>(
     throw new TypeError('Terminal input must be bytes')
   }
   const started = record(
-    await invoke(
-      environment,
-      'start',
-      {
+    await invoke(environment, 'start', {
+      command,
+      request: {
         argv: command.args,
         columns,
         input: options.input === undefined ? null : [...options.input],
         rows,
         timeout,
       },
-      command,
-    ),
+    }),
   )
   const { path } = started
   if (
@@ -214,7 +219,7 @@ export const withTerminal = async <T>(
     if (lifecycle.closed) {
       throw new TerminalError('Terminal session is closed')
     }
-    return observation(await invoke(environment, 'request', { operation, path, ...fields }))
+    return observation(await invoke(environment, 'request', { request: { operation, path, ...fields } }))
   }
   const session: TerminalSession = Object.freeze({
     async expect(channel: unknown, data: Uint8Array, seconds = timeout) {
@@ -263,7 +268,10 @@ export const withTerminal = async <T>(
       cleanup.abort(new Error('Terminal cleanup deadline exceeded'))
     }, cleanupTimeoutMs)
     try {
-      const result = await invoke(environment, 'request', { operation: 'close', path }, undefined, cleanup.signal)
+      const result = await invoke(environment, 'request', {
+        request: { operation: 'close', path },
+        cleanupSignal: cleanup.signal,
+      })
       if (result !== null) {
         throw new TerminalError('Invalid terminal close response')
       }
