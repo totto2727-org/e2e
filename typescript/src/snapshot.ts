@@ -31,27 +31,27 @@ const snapshot = (entries: FilesystemSnapshot['entries']): FilesystemSnapshot =>
     },
   })
 
+const checkEmptyPayload = (unexpectedLength: number, message: string): void => {
+  if (unexpectedLength) {
+    throw new Error(message)
+  }
+}
+
 const decodeSnapshotState = (state: Record<string, unknown>): FileState => {
   const data = driverBytes(state['data'])
   const target = driverBytes(state['target'])
   switch (state['kind']) {
     case 'missing':
     case 'directory': {
-      if (data.length || target.length) {
-        throw new Error('Invalid snapshot state payload')
-      }
+      checkEmptyPayload(data.length || target.length, 'Invalid snapshot state payload')
       return { kind: state['kind'] }
     }
     case 'file': {
-      if (target.length) {
-        throw new Error('Invalid regular file target')
-      }
+      checkEmptyPayload(target.length, 'Invalid regular file target')
       return { bytes: data, kind: 'file' }
     }
     case 'symlink': {
-      if (data.length) {
-        throw new Error('Invalid symbolic link content')
-      }
+      checkEmptyPayload(data.length, 'Invalid symbolic link content')
       return { kind: 'symlink', target }
     }
     default: {

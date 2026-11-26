@@ -6,7 +6,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { untilCancelled } from './cancellation.ts'
 import { DockerEnvironment } from './environment.ts'
 import type { Environment } from './environment.ts'
-import { dockerFailure } from './errors.ts'
+import { callbackValue, dockerFailure, throwFailures } from './errors.ts'
 
 const cleanupTimeoutMs = 30_000
 const startupTimeoutMs = 60_000
@@ -124,14 +124,6 @@ export const withEnvironment = async <T>(
       void stopLate(lifecycle.starting)
     }
   }
-  if (errors.length === 1) {
-    throw errors[0]
-  }
-  if (errors.length) {
-    throw new AggregateError(errors, 'Environment and cleanup failed')
-  }
-  if (lifecycle.result === undefined) {
-    throw new Error('Environment completed without a callback result')
-  }
-  return lifecycle.result.value
+  throwFailures(errors, 'Environment and cleanup failed')
+  return callbackValue(lifecycle.result, 'Environment completed without a callback result')
 }

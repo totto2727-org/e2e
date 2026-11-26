@@ -91,13 +91,12 @@ const driverFileMode = 0o755
 const successfulExitCode = 0
 const falsePredicateExitCode = 1
 const readlinkTerminator = '\n'
+const readlinkTargetStart = 0
 export const minimumApplicationExitCode = 0
 
 const expectedArchiveFileCount = 1
-const readArchiveFile = async (archive: NodeJS.ReadableStream, signal: AbortSignal): Promise<Buffer> => {
-  const extract = tar.extract()
-  const files: Buffer[] = []
-  const observation = { invalid: false }
+const observeArchiveEntries = (extract: ReturnType<typeof tar.extract>): { files: Buffer[]; invalid: boolean } => {
+  const observation: { files: Buffer[]; invalid: boolean } = { files: [], invalid: false }
   extract.on('entry', (header, stream, next) => {
     if (header.type !== 'file') {
       observation.invalid = true
@@ -114,14 +113,20 @@ const readArchiveFile = async (archive: NodeJS.ReadableStream, signal: AbortSign
       extract.destroy(error)
     })
     stream.on('end', () => {
-      files.push(Buffer.concat(chunks))
+      observation.files.push(Buffer.concat(chunks))
       next()
     })
   })
+  return observation
+}
+
+const readArchiveFile = async (archive: NodeJS.ReadableStream, signal: AbortSignal): Promise<Buffer> => {
+  const extract = tar.extract()
+  const observation = observeArchiveEntries(extract)
   try {
     await pipeline(archive, extract, { signal })
-    const [file] = files
-    if (observation.invalid || files.length !== expectedArchiveFileCount || file === undefined) {
+    const [file] = observation.files
+    if (observation.invalid || observation.files.length !== expectedArchiveFileCount || file === undefined) {
       throw new DockerError('Expected one regular file in Docker archive')
     }
     return file
@@ -247,6 +252,6 @@ export class DockerEnvironment implements Environment {
     if (result.exitCode !== successfulExitCode || result.stderr !== '' || !result.stdout.endsWith(readlinkTerminator)) {
       throw new DockerError(`Symbolic link read failed: ${JSON.stringify(result)}`)
     }
-    return result.stdout.slice(0, -readlinkTerminator.length)
+    return result.stdout.slice(readlinkTargetStart, -readlinkTerminator.length)
   }
 }

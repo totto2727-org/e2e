@@ -8,6 +8,15 @@ const successfulExitCode = 0
 const minByteValue = 0
 const maxByteValue = 255
 
+const stageDriverPath = async (environment: Environment): Promise<string> => {
+  const directory = await environment.run({ args: ['mktemp', '-d', '/tmp/caseyard-driver-XXXXXXXXXX'] })
+  const path = directory.stdout.trimEnd()
+  if (directory.exitCode !== successfulExitCode || !/^\/tmp\/caseyard-driver-[A-Za-z0-9]+$/u.test(path)) {
+    throw new Error(`Driver staging failed: ${directory.stderr}`)
+  }
+  return `${path}/driver`
+}
+
 export const registerDriverCleanup = (
   environment: Environment,
   execute: (command: Command, signal: AbortSignal) => Promise<Result>,
@@ -22,13 +31,10 @@ export const registerDriverWriter = (
   writers.set(environment, write)
 }
 
-/**
- * Stage a caller-built Linux driver inside this environment. The container owns its lifetime.
- *
- * @param {Environment} environment Caseyard container that receives the driver.
- * @param {Uint8Array} executable Bytes of the Linux executable for the container architecture.
- */
-export const installDriver = async (environment: Environment, executable: Uint8Array): Promise<void> => {
+const prepareDriverInstallation = (
+  environment: Environment,
+  executable: Uint8Array,
+): { bytes: Buffer; write: (path: string, bytes: Uint8Array) => Promise<void> } => {
   if (!(executable instanceof Uint8Array) || !executable.byteLength) {
     throw new TypeError('Driver executable must be nonempty bytes')
   }
@@ -41,14 +47,20 @@ export const installDriver = async (environment: Environment, executable: Uint8A
   if (!write) {
     throw new TypeError('Driver installation requires a Caseyard environment')
   }
+  return { bytes, write }
+}
+
+/**
+ * Stage a caller-built Linux driver inside this environment. The container owns its lifetime.
+ *
+ * @param {Environment} environment Caseyard container that receives the driver.
+ * @param {Uint8Array} executable Bytes of the Linux executable for the container architecture.
+ */
+export const installDriver = async (environment: Environment, executable: Uint8Array): Promise<void> => {
+  const { bytes, write } = prepareDriverInstallation(environment, executable)
   installing.add(environment)
   try {
-    const directory = await environment.run({ args: ['mktemp', '-d', '/tmp/caseyard-driver-XXXXXXXXXX'] })
-    const path = directory.stdout.trimEnd()
-    if (directory.exitCode !== successfulExitCode || !/^\/tmp\/caseyard-driver-[A-Za-z0-9]+$/u.test(path)) {
-      throw new Error(`Driver staging failed: ${directory.stderr}`)
-    }
-    const executablePath = `${path}/driver`
+    const executablePath = await stageDriverPath(environment)
     await write(executablePath, bytes)
     installed.set(environment, executablePath)
   } finally {
@@ -103,6 +115,14 @@ export interface DriverInvocation {
   cleanupSignal?: AbortSignal
 }
 
+const requireDriver = (environment: Environment): string => {
+  const executable = installed.get(environment)
+  if (executable === undefined) {
+    throw new Error('Call installDriver before using snapshots or terminals')
+  }
+  return executable
+}
+
 const driverResponse = (result: Result): unknown => {
   const response = driverRecord(decodeResponse(result))
   if (response['ok'] === false) {
@@ -124,12 +144,8 @@ export const invokeDriver = async (
 ): Promise<unknown> => {
   const signal = cleanupSignal ?? environment.signal
   signal.throwIfAborted()
-  const executable = installed.get(environment)
-  if (executable === undefined) {
-    throw new Error('Call installDriver before using snapshots or terminals')
-  }
   const invocation: Command = {
-    args: [executable, mode, JSON.stringify(request)],
+    args: [requireDriver(environment), mode, JSON.stringify(request)],
     ...(command?.workingDir === undefined ? {} : { workingDir: command.workingDir }),
     ...(command?.env === undefined ? {} : { env: command.env }),
   }

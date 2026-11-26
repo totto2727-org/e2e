@@ -2,14 +2,12 @@ import { invokeDriver, DriverError, driverRecord as record, driverBytes as bytes
 import type { DriverInvocation } from './driver.ts'
 import { minimumApplicationExitCode, parseEnvironmentEntry, validateCommand } from './environment.ts'
 import type { Command, Environment } from './environment.ts'
+import { callbackValue, throwFailures } from './errors.ts'
+import { createTerminalSession, duration, geometry } from './terminal-session.ts'
 
 const defaultRows = 40
 const defaultColumns = 120
 const defaultTimeoutSeconds = 50
-const maxTimeoutSeconds = 60
-const timeoutLowerBoundSeconds = 0
-const minDimension = 1
-const maxDimension = 65_535
 const firstSignalNumber = 1
 const cleanupTimeoutMs = 30_000
 
@@ -128,19 +126,6 @@ const observation = (value: unknown): TerminalObservation => {
   })
 }
 
-const duration = (value: number): number => {
-  if (!Number.isFinite(value) || value <= timeoutLowerBoundSeconds || value > maxTimeoutSeconds) {
-    throw new TypeError('Terminal timeout must be in (0, 60] seconds')
-  }
-  return value
-}
-
-const geometry = (rows: number, columns: number): void => {
-  if (![rows, columns].every((value) => Number.isInteger(value) && value >= minDimension && value <= maxDimension)) {
-    throw new TypeError('Terminal rows and columns must be integers in 1..65535')
-  }
-}
-
 const terminalErrorFromDriver = (failure: DriverError): TerminalError => {
   const raw =
     failure.observation === null || failure.observation === undefined ? undefined : record(failure.observation)
@@ -164,11 +149,67 @@ const invoke = async (
   }
 }
 
-const callbackValue = <T>(result: { value: T } | undefined): T => {
-  if (result === undefined) {
-    throw new Error('Terminal completed without a callback result')
+const openTerminal = async (environment: Environment, command: Command, request: object): Promise<string> => {
+  const started = record(await invoke(environment, 'start', { command, request }))
+  const { path } = started
+  if (
+    typeof path !== 'string' ||
+    !path.startsWith('/tmp/caseyard-pty-') ||
+    !path.endsWith('/socket') ||
+    path.includes('\0')
+  ) {
+    throw new TerminalError('Invalid terminal session path')
   }
-  return result.value
+  return path
+}
+
+const closeTerminal = async (environment: Environment, path: string): Promise<void> => {
+  const cleanup = new AbortController()
+  const timer = setTimeout(() => {
+    cleanup.abort(new Error('Terminal cleanup deadline exceeded'))
+  }, cleanupTimeoutMs)
+  try {
+    const result = await invoke(environment, 'request', {
+      request: { operation: 'close', path },
+      cleanupSignal: cleanup.signal,
+    })
+    if (result !== null) {
+      throw new TerminalError('Invalid terminal close response')
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const validateTerminalCommand = (command: Command): void => {
+  validateCommand(command)
+  // Validate environment entries before a session can be created.
+  Iterator.from(command.env ?? []).forEach((entry) => {
+    parseEnvironmentEntry(entry)
+  })
+}
+
+const prepareTerminal = (
+  command: Command,
+  options: TerminalOptions,
+): { pipeInput: boolean; request: object; timeout: number } => {
+  validateTerminalCommand(command)
+  const rows = options.rows ?? defaultRows
+  const columns = options.columns ?? defaultColumns
+  geometry(rows, columns)
+  const timeout = duration(options.timeout ?? defaultTimeoutSeconds)
+  const pipeInput = options.input !== undefined
+  if (options.input !== undefined && !(options.input instanceof Uint8Array)) {
+    throw new TypeError('Terminal input must be bytes')
+  }
+  const request = {
+    argv: command.args,
+    columns,
+    input: options.input === undefined ? null : [...options.input],
+    rows,
+    timeout,
+  }
+  return { pipeInput, request, timeout }
 }
 
 /**
@@ -186,40 +227,8 @@ export const withTerminal = async <T>(
   options: TerminalOptions,
   action: (terminal: TerminalSession) => Promise<T>,
 ): Promise<T> => {
-  validateCommand(command)
-  // Validate environment entries before a session can be created.
-  Iterator.from(command.env ?? []).forEach((entry) => {
-    parseEnvironmentEntry(entry)
-  })
-  const rows = options.rows ?? defaultRows
-  const columns = options.columns ?? defaultColumns
-  geometry(rows, columns)
-  const timeout = duration(options.timeout ?? defaultTimeoutSeconds)
-  const pipeInput = options.input !== undefined
-  if (options.input !== undefined && !(options.input instanceof Uint8Array)) {
-    throw new TypeError('Terminal input must be bytes')
-  }
-  const started = record(
-    await invoke(environment, 'start', {
-      command,
-      request: {
-        argv: command.args,
-        columns,
-        input: options.input === undefined ? null : [...options.input],
-        rows,
-        timeout,
-      },
-    }),
-  )
-  const { path } = started
-  if (
-    typeof path !== 'string' ||
-    !path.startsWith('/tmp/caseyard-pty-') ||
-    !path.endsWith('/socket') ||
-    path.includes('\0')
-  ) {
-    throw new TerminalError('Invalid terminal session path')
-  }
+  const { pipeInput, request: startRequest, timeout } = prepareTerminal(command, options)
+  const path = await openTerminal(environment, command, startRequest)
   const lifecycle: { closed: boolean; result?: { value: T } } = { closed: false }
   const request = async (operation: string, fields: object = {}): Promise<TerminalObservation> => {
     if (lifecycle.closed) {
@@ -227,38 +236,7 @@ export const withTerminal = async <T>(
     }
     return observation(await invoke(environment, 'request', { request: { operation, path, ...fields } }))
   }
-  const session: TerminalSession = Object.freeze({
-    async expect(channel: unknown, data: Uint8Array, seconds = timeout) {
-      if (channel !== 'stdout' && channel !== 'terminal') {
-        throw new TypeError('Invalid terminal channel')
-      }
-      if (!(data instanceof Uint8Array) || !data.length) {
-        throw new TypeError('Expected nonempty bytes')
-      }
-      return request('expect', { channel, data: [...data], timeout: duration(seconds) })
-    },
-    observe: async () => request('observe'),
-    async resize(height: number, width: number) {
-      geometry(height, width)
-      return request('resize', { columns: width, rows: height })
-    },
-    async send(data: Uint8Array) {
-      if (!(data instanceof Uint8Array)) {
-        throw new TypeError('Terminal input must be bytes')
-      }
-      if (pipeInput) {
-        throw new TypeError('Cannot send terminal input when stdin is a pipe')
-      }
-      return request('send', { data: [...data] })
-    },
-    async signal(name: TerminalSignal) {
-      if (!['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGKILL', 'SIGUSR1', 'SIGUSR2'].includes(name)) {
-        throw new TypeError('Unsupported terminal signal')
-      }
-      return request('signal', { name })
-    },
-    wait: async (seconds = timeout) => request('wait', { timeout: duration(seconds) }),
-  })
+  const session = createTerminalSession(request, pipeInput, timeout)
   const errors: unknown[] = []
   try {
     lifecycle.result = { value: await action(session) }
@@ -269,29 +247,12 @@ export const withTerminal = async <T>(
   lifecycle.closed = true
   // Once the environment is cancelled, its container teardown is the final boundary.
   if (!environment.signal.aborted) {
-    const cleanup = new AbortController()
-    const timer = setTimeout(() => {
-      cleanup.abort(new Error('Terminal cleanup deadline exceeded'))
-    }, cleanupTimeoutMs)
     try {
-      const result = await invoke(environment, 'request', {
-        request: { operation: 'close', path },
-        cleanupSignal: cleanup.signal,
-      })
-      if (result !== null) {
-        throw new TerminalError('Invalid terminal close response')
-      }
+      await closeTerminal(environment, path)
     } catch (error) {
       errors.push(error)
-    } finally {
-      clearTimeout(timer)
     }
   }
-  if (errors.length === 1) {
-    throw errors[0]
-  }
-  if (errors.length) {
-    throw new AggregateError(errors, 'Terminal callback and cleanup failed')
-  }
-  return callbackValue(lifecycle.result)
+  throwFailures(errors, 'Terminal callback and cleanup failed')
+  return callbackValue(lifecycle.result, 'Terminal completed without a callback result')
 }

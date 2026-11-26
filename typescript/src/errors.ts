@@ -16,3 +16,21 @@ export const dockerFailure = (cause: unknown): DockerError => {
       : undefined
   return new DockerError('Testcontainers operation failed', statusCode, { cause })
 }
+
+const singleFailureCount = 1
+
+export const throwFailures = (errors: Readonly<unknown[]>, message: string): void => {
+  if (errors.length === singleFailureCount) {
+    throw errors[0]
+  }
+  if (errors.length) {
+    throw new AggregateError(errors, message)
+  }
+}
+
+export const callbackValue = <T>(result: { value: T } | undefined, missingResultMessage: string): T => {
+  if (result === undefined) {
+    throw new Error(missingResultMessage)
+  }
+  return result.value
+}
