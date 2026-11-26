@@ -84,6 +84,7 @@ describe('Commands', () => {
     { args: ['x'], env: ['MISSING_EQUALS'] },
     { args: ['x'], env: ['=missing-name'] },
   ])('rejects invalid command before execution: %j', async (command) => {
+    expect.hasAssertions()
     await scoped(async (env) => {
       await expect(env.run(command)).rejects.toBeInstanceOf(TypeError)
     })
@@ -91,6 +92,7 @@ describe('Commands', () => {
   })
 
   test('nonzero application exit is a result with distinct streams', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue({ exitCode: 7, output: 'outerr', stderr: 'err', stdout: 'out' })
     await scoped(async (env) => {
       await expect(env.run({ args: ['tool'] })).resolves.toStrictEqual({ exitCode: 7, stderr: 'err', stdout: 'out' })
@@ -117,6 +119,7 @@ describe('Commands', () => {
   })
 
   test.each([-1, Number.NaN, 0.5])('rejects unavailable or invalid application exit code %j', async (exitCode) => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue({ ...empty, exitCode, output: '' })
     await scoped(async (env) => {
       await expect(env.run({ args: ['tool'] })).rejects.toMatchObject({
@@ -128,6 +131,7 @@ describe('Commands', () => {
   })
 
   test('infrastructure diagnostics never become child stderr or an application exit', async () => {
+    expect.hasAssertions()
     const cause = Object.assign(new Error('daemon failed'), { statusCode: 500 })
     backend.container.exec.mockRejectedValue(cause)
     await scoped(async (env) => {
@@ -140,6 +144,7 @@ describe('Commands', () => {
   })
 
   test('returns unexpected stderr unchanged for framework assertions', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue({ ...empty, output: 'diagnostic', stderr: 'diagnostic' })
     await scoped(async (env) => {
       await expect(env.run({ args: ['tool'] })).resolves.toStrictEqual({ ...empty, stderr: 'diagnostic' })
@@ -147,6 +152,7 @@ describe('Commands', () => {
   })
 
   test('returns the decoded text supplied by Testcontainers without trimming', async () => {
+    expect.hasAssertions()
     const stdout = '\uFEFFhéllo\n'
     backend.container.exec.mockResolvedValue({ ...empty, output: stdout, stdout })
     await scoped(async (env) => {
@@ -214,6 +220,7 @@ describe('Scope lifecycle', () => {
   })
 
   test('cancellation reaches callback code and cleanup remains independent', async () => {
+    expect.hasAssertions()
     const controller = new AbortController()
     const reason = new Error('cancelled by test')
     await expect(
@@ -311,6 +318,7 @@ describe('Scope lifecycle', () => {
 
 describe('File operations', () => {
   test.each(['', 'bad\0path'])('rejects invalid file path %j before transfer', async (path) => {
+    expect.hasAssertions()
     await scoped(async (env) => {
       await expect(env.writeFile(path, Buffer.alloc(0))).rejects.toBeInstanceOf(TypeError)
       await expect(env.readFile(path)).rejects.toBeInstanceOf(TypeError)
@@ -330,6 +338,7 @@ describe('File operations', () => {
   })
 
   test('does not create missing parent directories', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue({ ...empty, exitCode: 1, output: '' })
     await scoped(async (env) => {
       await expect(env.writeFile('/missing/file', Buffer.alloc(0))).rejects.toThrow('Parent directory')
@@ -338,6 +347,7 @@ describe('File operations', () => {
   })
 
   test('reads exact bytes from the archive supplied by Testcontainers', async () => {
+    expect.hasAssertions()
     const bytes = Buffer.from([0, 255, 10, 13, 1])
     backend.container.copyArchiveFromContainer.mockResolvedValue(archive([{ bytes, name: 'binary' }]))
     await scoped(async (env) => {
@@ -351,6 +361,7 @@ describe('File operations', () => {
     { entries: [{ name: 'link', type: 'symlink' as const }] },
     { entries: [{ name: 'one' }, { name: 'two' }] },
   ])('rejects archives other than one regular file: $entries', async ({ entries }) => {
+    expect.hasAssertions()
     backend.container.copyArchiveFromContainer.mockResolvedValue(archive(entries))
     await scoped(async (env) => {
       await expect(env.readFile('/file')).rejects.toBeInstanceOf(DockerError)
@@ -358,6 +369,7 @@ describe('File operations', () => {
   })
 
   test('archive transfer errors retain their original cause', async () => {
+    expect.hasAssertions()
     const cause = new Error('archive transfer failed')
     backend.container.copyArchiveFromContainer.mockRejectedValue(cause)
     await scoped(async (env) => {
@@ -366,6 +378,7 @@ describe('File operations', () => {
   })
 
   test('write transfer errors retain their original cause', async () => {
+    expect.hasAssertions()
     const cause = new Error('copy failed')
     backend.container.copyContentToContainer.mockRejectedValue(cause)
     await scoped(async (env) => {
@@ -374,6 +387,7 @@ describe('File operations', () => {
   })
 
   test('truncated archive streams reject instead of producing partial file bytes', async () => {
+    expect.hasAssertions()
     backend.container.copyArchiveFromContainer.mockResolvedValue(Readable.from([Buffer.from('not a tar archive')]))
     await scoped(async (env) => {
       await expect(env.readFile('/file')).rejects.toThrow()
@@ -381,6 +395,7 @@ describe('File operations', () => {
   })
 
   test('closes archive responses that arrive after cancellation', async () => {
+    expect.hasAssertions()
     const controller = new AbortController()
     const copying = Promise.withResolvers<NodeJS.ReadableStream>()
     backend.container.copyArchiveFromContainer.mockReturnValue(copying.promise)
@@ -403,6 +418,7 @@ describe('File operations', () => {
   })
 
   test('cancellation closes an archive stream already returned by Testcontainers', async () => {
+    expect.hasAssertions()
     const controller = new AbortController()
     const stream = new PassThrough()
     backend.container.copyArchiveFromContainer.mockResolvedValue(stream)
@@ -426,6 +442,7 @@ describe('File operations', () => {
 
 describe('Physical path observations', () => {
   test.each(['pathKind', 'readSymlink'] as const)('%s rejects invalid paths before execution', async (method) => {
+    expect.hasAssertions()
     await scoped(async (env) => {
       await Promise.all(
         ['', 'bad\0path'].map(async (path) => {
@@ -443,6 +460,7 @@ describe('Physical path observations', () => {
     { exits: [1, 1, 1, 1], kind: 'missing' },
     { exits: [1, 1, 1, 0], kind: 'other' },
   ])('classifies physical $kind without reading its content or target', async ({ exits, kind }) => {
+    expect.hasAssertions()
     exits.forEach((exitCode) => {
       backend.container.exec.mockResolvedValueOnce({ ...empty, exitCode, output: '' })
     })
@@ -454,6 +472,7 @@ describe('Physical path observations', () => {
   })
 
   test.each([0, 1, 2, 3])('probe failure at step %i is not absence', async (step) => {
+    expect.hasAssertions()
     Array.from({ length: step }).forEach(() => {
       backend.container.exec.mockResolvedValueOnce({ ...empty, exitCode: 1, output: '' })
     })
@@ -466,6 +485,7 @@ describe('Physical path observations', () => {
   test.each(['relative-target', '../target\n', '\uFEFFtarget\n\n'])(
     'reads literal decoded link target %j',
     async (target) => {
+      expect.hasAssertions()
       backend.container.exec.mockResolvedValue({ ...empty, output: `${target}\n`, stdout: `${target}\n` })
       await scoped(async (env) => {
         await expect(env.readSymlink('/link')).resolves.toBe(target)
@@ -478,6 +498,7 @@ describe('Physical path observations', () => {
     { ...empty, stdout: 'no newline' },
     { ...empty, stderr: 'diagnostic', stdout: 'target\n' },
   ])('link read failure is not an empty target: %j', async (result) => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue({ ...result, output: '' })
     await scoped(async (env) => {
       await expect(env.readSymlink('/link')).rejects.toBeInstanceOf(DockerError)
@@ -485,6 +506,7 @@ describe('Physical path observations', () => {
   })
 
   test.each(['pathKind', 'readSymlink'] as const)('%s preserves infrastructure errors', async (method) => {
+    expect.hasAssertions()
     const cause = new Error('daemon failed')
     backend.container.exec.mockRejectedValue(cause)
     await scoped(async (env) => {
@@ -534,6 +556,7 @@ const terminalBackend = (value: unknown = terminalObservation): void => {
 
 describe('Static driver installation', () => {
   test('concurrent install attempts cannot stage or overwrite a second driver', async () => {
+    expect.hasAssertions()
     const staging = Promise.withResolvers<Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>>>()
     backend.container.exec.mockReturnValueOnce(staging.promise)
     await scoped(async (env) => {
@@ -548,6 +571,7 @@ describe('Static driver installation', () => {
   })
 
   test('failed installation does not publish a usable driver', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue({ ...empty, exitCode: 1, output: '', stderr: 'mktemp denied' })
     await scoped(async (env) => {
       await expect(installDriver(env, Buffer.from('executable'))).rejects.toThrow('mktemp denied')
@@ -557,14 +581,18 @@ describe('Static driver installation', () => {
   })
 
   test('driver APIs reject use before installation', async () => {
+    expect.hasAssertions()
     await scoped(async (env) => {
       await expect(env.snapshot(['/file'])).rejects.toThrow('installDriver')
       await expect(withTerminal(env, { args: ['tool'] }, {}, noop)).rejects.toThrow('installDriver')
     })
     expect(backend.container.exec).not.toHaveBeenCalled()
   })
+})
 
+describe('static driver staging', () => {
   test('stages exact bytes privately, makes them executable, and rejects a second install', async () => {
+    expect.hasAssertions()
     await driverScoped(async (env) => {
       await expect(installDriver(env, Buffer.from('other'))).rejects.toThrow('already installed')
     })
@@ -575,6 +603,7 @@ describe('Static driver installation', () => {
   })
 
   test('empty driver bytes fail before staging', async () => {
+    expect.hasAssertions()
     await scoped(async (env) => {
       await expect(installDriver(env, Buffer.alloc(0))).rejects.toBeInstanceOf(TypeError)
     })
@@ -669,6 +698,7 @@ describe('Scoped terminals', () => {
   })
 
   test('invalid operation bounds reject as promises without invoking the driver', async () => {
+    expect.hasAssertions()
     terminalBackend()
     await driverScoped(async (env) => {
       await withTerminal(env, { args: ['tool'] }, {}, async (session) => {
@@ -683,6 +713,7 @@ describe('Scoped terminals', () => {
   })
 
   test('preserves raw bytes and normalized settings, forwards command context, closes and invalidates the handle', async () => {
+    expect.hasAssertions()
     terminalBackend()
     const handle: { session?: TerminalSession } = {}
     await driverScoped(async (env) => {
@@ -729,6 +760,7 @@ describe('Scoped terminals', () => {
   test.each([new Error('callback failure'), undefined])(
     'closes after arbitrary callback rejection %j',
     async (cause) => {
+      expect.hasAssertions()
       terminalBackend()
       await driverScoped(async (env) => {
         await expect(withTerminal(env, { args: ['tool'] }, {}, async () => await failedAction(cause))).rejects.toBe(
@@ -743,6 +775,7 @@ describe('Scoped terminals', () => {
   )
 
   test('retains callback and close failures together', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockImplementation(
       async (args) =>
         await Promise.resolve(
@@ -768,6 +801,7 @@ describe('Scoped terminals', () => {
   })
 
   test('pipe stdin keeps unread bytes and rejects interactive sends', async () => {
+    expect.hasAssertions()
     terminalBackend()
     await driverScoped(async (env) => {
       await withTerminal(env, { args: ['tool'] }, { input: Buffer.from([0, 255]) }, async (session) => {
@@ -786,6 +820,7 @@ describe('Scoped terminals', () => {
     { timeout: Number.NaN },
     { timeout: 61 },
   ])('invalid terminal options fail before start %j', async (options) => {
+    expect.hasAssertions()
     await scoped(async (env) => {
       await expect(withTerminal(env, { args: ['tool'] }, options, noop)).rejects.toBeInstanceOf(TypeError)
     })
@@ -803,6 +838,7 @@ describe('Scoped terminals', () => {
     { ...terminalObservation, termiosRestored: 'true' },
     { ...terminalObservation, currentTermios: ['invalid'] },
   ])('rejects malformed observation %j', async (value) => {
+    expect.hasAssertions()
     terminalBackend(value)
     await driverScoped(async (env) => {
       await withTerminal(env, { args: ['tool'] }, {}, async (session) => {
@@ -812,6 +848,7 @@ describe('Scoped terminals', () => {
   })
 
   test('expect failures retain captured raw output', async () => {
+    expect.hasAssertions()
     terminalBackend()
     await driverScoped(async (env) => {
       await withTerminal(env, { args: ['tool'] }, {}, async (session) => {
@@ -836,6 +873,7 @@ describe('Scoped terminals', () => {
 
 describe('Filesystem snapshots', () => {
   test('defensively copies arbitrary link target bytes on observation', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue(
       driverResult([{ data: [], kind: 'symlink', path: '/link', target: [255, 10] }]),
     )
@@ -857,6 +895,7 @@ describe('Filesystem snapshots', () => {
   })
 
   test('empty explicit path sets do not execute or require driver installation', async () => {
+    expect.hasAssertions()
     await scoped(async (env) => {
       const observedSnapshot = await env.snapshot([])
       expect(observedSnapshot.entries).toStrictEqual([])
@@ -871,6 +910,7 @@ describe('Filesystem snapshots', () => {
     { data: [1], kind: 'directory', path: '/path', target: [] },
     { data: [], kind: 'missing', path: '/other', target: [] },
   ])('rejects invalid snapshot wire entry %j', async (entry) => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue(driverResult([entry]))
     await driverScoped(async (env) => {
       await expect(env.snapshot(['/path'])).rejects.toThrow()
@@ -878,6 +918,7 @@ describe('Filesystem snapshots', () => {
   })
 
   test('literal targets preserve invalid UTF-8, byte-order markers and trailing newlines', async () => {
+    expect.hasAssertions()
     const target = Buffer.concat([Buffer.from([255]), Buffer.from('\uFEFFtarget\n')])
     backend.container.exec.mockResolvedValue(
       driverResult([{ data: [], kind: 'symlink', path: '/link', target: [...Buffer.from(target)] }]),
@@ -889,6 +930,7 @@ describe('Filesystem snapshots', () => {
   })
 
   test('captures sorted explicit paths, exact bytes, directories and literal dangling links', async () => {
+    expect.hasAssertions()
     const bytes = Buffer.from([0, 255, 13, 10])
     backend.container.exec.mockResolvedValue(
       driverResult([
@@ -911,6 +953,7 @@ describe('Filesystem snapshots', () => {
   })
 
   test('detaches captured byte buffers on every read', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue(
       driverResult([{ data: [0, 255], kind: 'file', path: '/file', target: [] }]),
     )
@@ -934,6 +977,7 @@ describe('Filesystem snapshots', () => {
   })
 
   test('exposes sorted plain state for framework equality and saved snapshots', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue(
       driverResult([
         { data: [0, 255, 13, 10], kind: 'file', path: '/content', target: [] },
@@ -963,6 +1007,7 @@ describe('Filesystem snapshots', () => {
     { path: '/file', state: { kind: 'directory' as const } },
     { path: '/file', state: { kind: 'symlink' as const, target: Buffer.from([0, 255]) } },
   ])('native equality sees changed path, bytes, presence or kind: %j', async (entry) => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue(
       driverResult([{ data: [0, 255], kind: 'file', path: '/file', target: [] }]),
     )
@@ -973,6 +1018,7 @@ describe('Filesystem snapshots', () => {
   })
 
   test('native equality sees changed literal link target bytes', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue(
       driverResult([{ data: [], kind: 'symlink', path: '/link', target: [255] }]),
     )
@@ -984,6 +1030,7 @@ describe('Filesystem snapshots', () => {
   })
 
   test.each(['', 'bad\0path'])('rejects invalid path %j without executing classification', async (path) => {
+    expect.hasAssertions()
     await scoped(async (env) => {
       await expect(env.snapshot([path])).rejects.toBeInstanceOf(TypeError)
     })
@@ -993,6 +1040,7 @@ describe('Filesystem snapshots', () => {
   test.each(['PermissionError: denied', 'ValueError: Unsupported filesystem kind', 'NotADirectoryError'])(
     'classification failure is not absence: %s',
     async (stderr) => {
+      expect.hasAssertions()
       backend.container.exec.mockResolvedValue({
         exitCode: 1,
         output: '',
@@ -1008,6 +1056,7 @@ describe('Filesystem snapshots', () => {
   test.each(['null', '[]', '[{}]', '[{"kind":"socket"}]', '[{"kind":"symlink"}]'])(
     'rejects malformed classification %s',
     async (stdout) => {
+      expect.hasAssertions()
       backend.container.exec.mockResolvedValue(driverResult(JSON.parse(stdout)))
       await driverScoped(async (env) => {
         await expect(env.snapshot(['/path'])).rejects.toThrow()
@@ -1016,6 +1065,7 @@ describe('Filesystem snapshots', () => {
   )
 
   test('propagates regular-file read errors', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue({
       ...empty,
       exitCode: 1,
@@ -1028,6 +1078,7 @@ describe('Filesystem snapshots', () => {
   })
 
   test('recapture returns changed state without changing the baseline', async () => {
+    expect.hasAssertions()
     backend.container.exec.mockResolvedValue(driverResult([{ data: [], kind: 'directory', path: '/path', target: [] }]))
     const baseline: FilesystemSnapshot = { entries: [{ path: '/path', state: { kind: 'missing' } }] }
     await driverScoped(async (env) => {
