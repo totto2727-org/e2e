@@ -217,7 +217,7 @@ export const withTerminal = async <T>(
     return observation(await invoke(environment, 'request', { operation, path, ...fields }))
   }
   const session: TerminalSession = Object.freeze({
-    async expect(channel: TerminalChannel, data: Uint8Array, seconds = timeout) {
+    async expect(channel: unknown, data: Uint8Array, seconds = timeout) {
       if (channel !== 'stdout' && channel !== 'terminal') {
         return await Promise.reject(new TypeError('Invalid terminal channel'))
       }

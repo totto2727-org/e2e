@@ -25,7 +25,7 @@ const budget = (milliseconds: number, parent?: AbortSignal): { signal: AbortSign
   const timer = setTimeout(() => {
     controller.abort(new DeadlineError())
   }, milliseconds)
-  const cancel = () => {
+  const cancel = (): void => {
     controller.abort(parent?.reason)
   }
   if (parent?.aborted === true) {

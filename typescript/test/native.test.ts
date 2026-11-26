@@ -117,7 +117,9 @@ describe('commands', () => {
       env: { A: 'new', ['__proto__']: 'safe', constructor: 'value' },
     })
   })
+})
 
+describe('command results', () => {
   test.each([-1, Number.NaN, 0.5])('rejects unavailable or invalid application exit code %j', async (exitCode) => {
     expect.hasAssertions()
     backend.container.exec.mockResolvedValue({ ...empty, exitCode, output: '' })
@@ -179,7 +181,7 @@ describe('scope lifecycle', () => {
   test.each([new Error('assertion failure'), 'arbitrary failure', undefined])(
     'preserves callback rejection identity: %j',
     async (failure) => {
-      await expect(withEnvironment('local', async () => await failedAction(failure))).rejects.toBe(failure)
+      await expect(withEnvironment('local', async () => failedAction(failure))).rejects.toBe(failure)
       expect(backend.container.stop).toHaveBeenCalledOnce()
     },
   )
@@ -188,7 +190,7 @@ describe('scope lifecycle', () => {
     const failure = new Error('callback failed')
     const cleanup = new Error('cleanup failed')
     backend.container.stop.mockRejectedValue(cleanup)
-    await expect(withEnvironment('local', async () => await failedAction(failure))).rejects.toMatchObject({
+    await expect(withEnvironment('local', async () => failedAction(failure))).rejects.toMatchObject({
       errors: [failure, expect.objectContaining({ cause: cleanup, name: 'DockerError' })],
       name: 'AggregateError',
     })
@@ -199,7 +201,9 @@ describe('scope lifecycle', () => {
     backend.container.stop.mockRejectedValue(cause)
     await expect(scoped(noop)).rejects.toMatchObject({ cause, name: 'DockerError' })
   })
+})
 
+describe('environment startup', () => {
   test.each(['', 'image\0name'])('rejects invalid image %j before startup', async (image) => {
     await expect(withEnvironment(image, noop)).rejects.toBeInstanceOf(TypeError)
     expect(backend.start).not.toHaveBeenCalled()
@@ -218,7 +222,9 @@ describe('scope lifecycle', () => {
     await expect(withEnvironment('missing', action)).rejects.toMatchObject({ cause, name: 'DockerError' })
     expect(action).not.toHaveBeenCalled()
   })
+})
 
+describe('environment cancellation', () => {
   test('cancellation reaches callback code and cleanup remains independent', async () => {
     expect.hasAssertions()
     const controller = new AbortController()
@@ -245,17 +251,23 @@ describe('scope lifecycle', () => {
       ready.resolve(true)
       await env.run({ args: ['sleep', 'infinity'] })
     })
-    const assertion = expect(execution).rejects.toMatchObject({
-      cause: { name: 'DeadlineError' },
-      name: 'ExecutionError',
-      partialResult: { stderr: '', stdout: '' },
-    })
-    await ready.promise
-    await vi.advanceTimersByTimeAsync(60_000)
-    await assertion
+    const advanceWhenReady = async (): Promise<void> => {
+      await ready.promise
+      await vi.advanceTimersByTimeAsync(60_000)
+    }
+    await Promise.all([
+      expect(execution).rejects.toMatchObject({
+        cause: { name: 'DeadlineError' },
+        name: 'ExecutionError',
+        partialResult: { stderr: '', stdout: '' },
+      }),
+      advanceWhenReady(),
+    ])
     expect(backend.container.stop).toHaveBeenCalledOnce()
   })
+})
 
+describe('environment startup deadlines', () => {
   test('the startup wait has a deadline and removes a container that resolves late', async () => {
     vi.useFakeTimers()
     const starting = Promise.withResolvers<typeof backend.container>()
@@ -286,7 +298,9 @@ describe('scope lifecycle', () => {
       containerId: 'case-container',
     })
   })
+})
 
+describe('environment cleanup and concurrency', () => {
   test('cleanup waiting has its own fresh 30-second budget', async () => {
     vi.useFakeTimers()
     backend.container.stop.mockReturnValue(Promise.withResolvers<never>().promise)
@@ -351,7 +365,9 @@ describe('file operations', () => {
       await expect(env.readFile('/workspace/binary')).resolves.toStrictEqual(bytes)
     })
   })
+})
 
+describe('archive validation and transfer failures', () => {
   test.each([
     { entries: [] },
     { entries: [{ name: 'dir', type: 'directory' as const }] },
@@ -390,7 +406,9 @@ describe('file operations', () => {
       await expect(env.readFile('/file')).rejects.toThrow()
     })
   })
+})
 
+describe('archive cancellation', () => {
   test('closes archive responses that arrive after cancellation', async () => {
     expect.hasAssertions()
     const controller = new AbortController()
@@ -402,9 +420,9 @@ describe('file operations', () => {
       withEnvironment(
         'local',
         async (env) => {
-          const assertion = expect(env.readFile('/file')).rejects.toBe(reason)
+          const reading = env.readFile('/file')
           controller.abort(reason)
-          await assertion
+          await expect(reading).rejects.toBe(reason)
           copying.resolve(stream)
           await Promise.resolve()
         },
@@ -425,10 +443,11 @@ describe('file operations', () => {
         'local',
         async (env) => {
           const piping = once(stream, 'resume')
-          const assertion = expect(env.readFile('/file')).rejects.toBe(reason)
-          await piping
-          controller.abort(reason)
-          await assertion
+          const abortAfterResume = async (): Promise<void> => {
+            await piping
+            controller.abort(reason)
+          }
+          await Promise.all([expect(env.readFile('/file')).rejects.toBe(reason), abortAfterResume()])
         },
         controller.signal,
       ),
@@ -478,7 +497,9 @@ describe('physical path observations', () => {
       await expect(env.pathKind('/path')).rejects.toBeInstanceOf(DockerError)
     })
   })
+})
 
+describe('symbolic link reads', () => {
   test.each(['relative-target', '../target\n', '\uFEFFtarget\n\n'])(
     'reads literal decoded link target %j',
     async (target) => {
@@ -526,7 +547,11 @@ const driverScoped = async (action: (env: Environment) => Promise<void>): Promis
   })
 }
 
-const driverResult = (value: unknown) => ({ ...empty, output: '', stdout: JSON.stringify({ ok: true, value }) })
+const driverResult = (value: unknown): Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>> => ({
+  ...empty,
+  output: '',
+  stdout: JSON.stringify({ ok: true, value }),
+})
 
 const terminalObservation = {
   currentTermios: [1, [2, 3]],
@@ -622,22 +647,24 @@ describe('scoped terminals', () => {
         await withTerminal(env, { args: ['tool'] }, {}, async () => {
           backend.container.exec.mockImplementationOnce(async () => {
             closing.resolve(true)
-            return await closed.promise
+            return closed.promise
           })
           await noop()
         })
       },
       controller.signal,
     )
-    const assertion = expect(execution).rejects.toBe(reason)
-    await closing.promise
-    controller.abort(reason)
-    closed.resolve(driverResult(null))
-    await assertion
+    const releaseClose = async (): Promise<void> => {
+      await closing.promise
+      controller.abort(reason)
+      closed.resolve(driverResult(null))
+    }
+    await Promise.all([expect(execution).rejects.toBe(reason), releaseClose()])
     expect(backend.container.stop).toHaveBeenCalledOnce()
   })
 
   test('terminal cleanup gets a fresh thirty seconds near the environment deadline', async () => {
+    expect.hasAssertions()
     vi.useFakeTimers()
     terminalBackend()
     const closing = Promise.withResolvers<true>()
@@ -647,19 +674,23 @@ describe('scoped terminals', () => {
         await vi.advanceTimersByTimeAsync(59_999)
         backend.container.exec.mockImplementationOnce(async () => {
           closing.resolve(true)
-          return await Promise.withResolvers<never>().promise
+          return Promise.withResolvers<never>().promise
         })
       })
     })
-    const assertion = expect(execution).rejects.toMatchObject({
-      cause: { message: 'Terminal cleanup deadline exceeded' },
-      name: 'ExecutionError',
-    })
-    await closing.promise
-    await vi.advanceTimersByTimeAsync(29_999)
-    expect(backend.container.stop).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1)
-    await assertion
+    const advanceCloseDeadline = async (): Promise<void> => {
+      await closing.promise
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(backend.container.stop).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+    }
+    await Promise.all([
+      expect(execution).rejects.toMatchObject({
+        cause: { message: 'Terminal cleanup deadline exceeded' },
+        name: 'ExecutionError',
+      }),
+      advanceCloseDeadline(),
+    ])
     expect(backend.container.stop).toHaveBeenCalledOnce()
   })
 
@@ -676,9 +707,9 @@ describe('scoped terminals', () => {
           await withTerminal(env, { args: ['tool'] }, {}, async (session) => {
             handle.session = session
             backend.container.exec.mockReturnValueOnce(Promise.withResolvers<never>().promise)
-            const assertion = expect(session.observe()).rejects.toMatchObject({ cause: reason, name: 'ExecutionError' })
+            const observing = session.observe()
             controller.abort(reason)
-            await assertion
+            await expect(observing).rejects.toMatchObject({ cause: reason, name: 'ExecutionError' })
           })
         },
         controller.signal,
@@ -756,9 +787,7 @@ describe('scoped terminals', () => {
       expect.hasAssertions()
       terminalBackend()
       await driverScoped(async (env) => {
-        await expect(withTerminal(env, { args: ['tool'] }, {}, async () => await failedAction(cause))).rejects.toBe(
-          cause,
-        )
+        await expect(withTerminal(env, { args: ['tool'] }, {}, async () => failedAction(cause))).rejects.toBe(cause)
       })
       expect(backend.container.exec).toHaveBeenLastCalledWith(
         expect.arrayContaining([expect.stringContaining('"operation":"close"')]),
@@ -784,9 +813,7 @@ describe('scoped terminals', () => {
     )
     const cause = new Error('callback failure')
     await driverScoped(async (env) => {
-      await expect(
-        withTerminal(env, { args: ['tool'] }, {}, async () => await failedAction(cause)),
-      ).rejects.toMatchObject({
+      await expect(withTerminal(env, { args: ['tool'] }, {}, async () => failedAction(cause))).rejects.toMatchObject({
         errors: [cause, expect.objectContaining({ message: 'close failed', name: 'TerminalError' })],
         name: 'AggregateError',
       })
