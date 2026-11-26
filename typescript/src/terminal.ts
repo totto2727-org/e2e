@@ -2,7 +2,8 @@ import { invokeDriver, DriverError, driverRecord as record, driverBytes as bytes
 import type { DriverInvocation } from './driver.ts'
 import { minimumApplicationExitCode, parseEnvironmentEntry, validateCommand } from './environment.ts'
 import type { Command, Environment } from './environment.ts'
-import { callbackValue, throwFailures } from './errors.ts'
+import { scopeResult } from './errors.ts'
+import type { ScopeOutcome } from './errors.ts'
 import { createTerminalSession, duration, geometry } from './terminal-session.ts'
 
 const defaultRows = 40
@@ -181,6 +182,27 @@ const closeTerminal = async (environment: Environment, path: string): Promise<vo
   }
 }
 
+const closeTerminalScope = async (environment: Environment, path: string, errors: unknown[]): Promise<void> => {
+  try {
+    await closeTerminal(environment, path)
+  } catch (error) {
+    errors.push(error)
+  }
+}
+
+const createTerminalRequest =
+  (
+    environment: Environment,
+    path: string,
+    lifecycle: { closed: boolean },
+  ): ((operation: string, fields?: object) => Promise<TerminalObservation>) =>
+  async (operation, fields = {}) => {
+    if (lifecycle.closed) {
+      throw new TerminalError('Terminal session is closed')
+    }
+    return observation(await invoke(environment, 'request', { request: { operation, path, ...fields } }))
+  }
+
 const validateTerminalCommand = (command: Command): void => {
   validateCommand(command)
   // Validate environment entries before a session can be created.
@@ -212,6 +234,27 @@ const prepareTerminal = (
   return { pipeInput, request, timeout }
 }
 
+const runWithTerminal = async <T>(
+  environment: Environment,
+  { path, pipeInput, timeout }: { path: string; pipeInput: boolean; timeout: number },
+  action: (terminal: TerminalSession) => Promise<T>,
+): Promise<T> => {
+  const lifecycle: ScopeOutcome<T> & { closed: boolean } = { closed: false, errors: [] }
+  const session = createTerminalSession(createTerminalRequest(environment, path, lifecycle), pipeInput, timeout)
+  try {
+    lifecycle.result = { value: await action(session) }
+    environment.signal.throwIfAborted()
+  } catch (error) {
+    lifecycle.errors.push(error)
+  }
+  lifecycle.closed = true
+  // Once the environment is cancelled, its container teardown is the final boundary.
+  if (!environment.signal.aborted) {
+    await closeTerminalScope(environment, path, lifecycle.errors)
+  }
+  return scopeResult(lifecycle, 'Terminal callback and cleanup failed', 'Terminal completed without a callback result')
+}
+
 /**
  * Own one Linux terminal session for the callback, then close and invalidate its handle.
  *
@@ -227,32 +270,7 @@ export const withTerminal = async <T>(
   options: TerminalOptions,
   action: (terminal: TerminalSession) => Promise<T>,
 ): Promise<T> => {
-  const { pipeInput, request: startRequest, timeout } = prepareTerminal(command, options)
-  const path = await openTerminal(environment, command, startRequest)
-  const lifecycle: { closed: boolean; result?: { value: T } } = { closed: false }
-  const request = async (operation: string, fields: object = {}): Promise<TerminalObservation> => {
-    if (lifecycle.closed) {
-      throw new TerminalError('Terminal session is closed')
-    }
-    return observation(await invoke(environment, 'request', { request: { operation, path, ...fields } }))
-  }
-  const session = createTerminalSession(request, pipeInput, timeout)
-  const errors: unknown[] = []
-  try {
-    lifecycle.result = { value: await action(session) }
-    environment.signal.throwIfAborted()
-  } catch (error) {
-    errors.push(error)
-  }
-  lifecycle.closed = true
-  // Once the environment is cancelled, its container teardown is the final boundary.
-  if (!environment.signal.aborted) {
-    try {
-      await closeTerminal(environment, path)
-    } catch (error) {
-      errors.push(error)
-    }
-  }
-  throwFailures(errors, 'Terminal callback and cleanup failed')
-  return callbackValue(lifecycle.result, 'Terminal completed without a callback result')
+  const { pipeInput, request, timeout } = prepareTerminal(command, options)
+  const path = await openTerminal(environment, command, request)
+  return runWithTerminal(environment, { path, pipeInput, timeout }, action)
 }

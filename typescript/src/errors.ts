@@ -19,16 +19,22 @@ export const dockerFailure = (cause: unknown): DockerError => {
 
 const singleFailureCount = 1
 
-export const throwFailures = (errors: Readonly<unknown[]>, message: string): void => {
+export interface ScopeOutcome<T> {
+  errors: unknown[]
+  result?: { value: T }
+}
+
+export const scopeResult = <T>(
+  { errors, result }: ScopeOutcome<T>,
+  failureMessage: string,
+  missingResultMessage: string,
+): T => {
   if (errors.length === singleFailureCount) {
     throw errors[0]
   }
   if (errors.length) {
-    throw new AggregateError(errors, message)
+    throw new AggregateError(errors, failureMessage)
   }
-}
-
-export const callbackValue = <T>(result: { value: T } | undefined, missingResultMessage: string): T => {
   if (result === undefined) {
     throw new Error(missingResultMessage)
   }
