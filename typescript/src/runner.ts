@@ -8,6 +8,10 @@ import { DockerEnvironment } from './environment.ts'
 import type { Environment } from './environment.ts'
 import { dockerFailure } from './errors.ts'
 
+const cleanupTimeoutMs = 30_000
+const startupTimeoutMs = 60_000
+const environmentTimeoutMs = 60_000
+
 // oxlint-disable-next-line rules/require-tagged-error -- The public deadline error is a native Error subclass with a zero-argument constructor.
 export class DeadlineError extends Error {
   public constructor() {
@@ -40,7 +44,7 @@ const budget = (milliseconds: number, parent?: AbortSignal): { signal: AbortSign
 }
 
 const stop = async (container: StartedTestContainer): Promise<void> => {
-  const cleanup = budget(30_000)
+  const cleanup = budget(cleanupTimeoutMs)
   try {
     // Testcontainers' timeout is the daemon's stop grace, not an HTTP deadline.
     await untilCancelled(container.stop({ remove: true, removeVolumes: true, timeout: 0 }), cleanup.signal)
@@ -56,7 +60,7 @@ const start = async (image: string): Promise<StartedTestContainer> => {
     return await new GenericContainer(image)
       .withLabels({ 'org.totto2727.e2e.owner': randomUUID() })
       .withPullPolicy(PullPolicy.neverPull())
-      .withStartupTimeout(60_000)
+      .withStartupTimeout(startupTimeoutMs)
       .start()
   } catch (error) {
     throw dockerFailure(error)
@@ -82,7 +86,7 @@ export const withEnvironment = async <T>(
   action: (environment: Environment) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> => {
-  const execution = budget(60_000, signal)
+  const execution = budget(environmentTimeoutMs, signal)
   const lifecycle: {
     starting?: Promise<StartedTestContainer>
     container?: StartedTestContainer

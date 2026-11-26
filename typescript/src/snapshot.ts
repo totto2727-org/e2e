@@ -24,9 +24,9 @@ const copyState = (state: FileState): FileState => {
   return Object.freeze(state.kind === 'file' ? { bytes: Buffer.from(state.bytes), kind: 'file' } : { ...state })
 }
 
-const snapshot = (entries: readonly SnapshotEntry[]): FilesystemSnapshot =>
+const snapshot = (entries: FilesystemSnapshot['entries']): FilesystemSnapshot =>
   Object.freeze({
-    get entries(): readonly SnapshotEntry[] {
+    get entries(): FilesystemSnapshot['entries'] {
       return Object.freeze(entries.map(({ path, state }) => Object.freeze({ path, state: copyState(state) })))
     },
   })

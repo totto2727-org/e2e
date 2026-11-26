@@ -78,6 +78,9 @@ const closeLateArchive = async (copying: Promise<NodeJS.ReadableStream>): Promis
   }
 }
 
+const regularFileMode = 0o644
+const driverFileMode = 0o755
+
 export class DockerEnvironment implements Environment {
   private readonly container: StartedTestContainer
   public readonly signal: AbortSignal
@@ -86,7 +89,7 @@ export class DockerEnvironment implements Environment {
     this.container = container
     this.signal = signal
     registerDriverWriter(this, async (path, bytes) => {
-      await this.write(path, bytes, 0o755)
+      await this.write(path, bytes, driverFileMode)
     })
     registerDriverCleanup(this, async (command, cleanupSignal) => await this.execute(command, cleanupSignal))
   }
@@ -135,7 +138,7 @@ export class DockerEnvironment implements Environment {
   }
 
   public async writeFile(path: string, bytes: Uint8Array): Promise<void> {
-    await this.write(path, bytes, 0o644)
+    await this.write(path, bytes, regularFileMode)
   }
 
   private async write(filePath: string, bytes: Uint8Array, mode: number): Promise<void> {

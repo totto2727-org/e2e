@@ -2,6 +2,13 @@ import { invokeDriver, DriverError, driverRecord as record, driverBytes as bytes
 import { validateCommand } from './environment.ts'
 import type { Command, Environment } from './environment.ts'
 
+const defaultRows = 40
+const defaultColumns = 120
+const defaultTimeoutSeconds = 50
+const maxTimeoutSeconds = 60
+const maxDimension = 65_535
+const cleanupTimeoutMs = 30_000
+
 export type TerminalChannel = 'stdout' | 'terminal'
 export type TerminalSignal = 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'SIGQUIT' | 'SIGKILL' | 'SIGUSR1' | 'SIGUSR2'
 export type TerminalStatus =
@@ -51,7 +58,7 @@ export class TerminalError extends Error {
   }
 }
 
-const termios = (value: unknown): readonly (number | readonly number[])[] => {
+const termios = (value: unknown): TerminalObservation['initialTermios'] => {
   if (!Array.isArray(value)) {
     throw new TerminalError('Invalid terminal settings')
   }
@@ -118,14 +125,14 @@ const observation = (value: unknown): TerminalObservation => {
 }
 
 const duration = (value: number): number => {
-  if (!Number.isFinite(value) || value <= 0 || value > 60) {
+  if (!Number.isFinite(value) || value <= 0 || value > maxTimeoutSeconds) {
     throw new TypeError('Terminal timeout must be in (0, 60] seconds')
   }
   return value
 }
 
 const geometry = (rows: number, columns: number): void => {
-  if (![rows, columns].every((value) => Number.isInteger(value) && value >= 1 && value <= 65_535)) {
+  if (![rows, columns].every((value) => Number.isInteger(value) && value >= 1 && value <= maxDimension)) {
     throw new TypeError('Terminal rows and columns must be integers in 1..65535')
   }
 }
@@ -171,10 +178,10 @@ export const withTerminal = async <T>(
       throw new TypeError('Environment entries must use NAME=value')
     }
   })
-  const rows = options.rows ?? 40
-  const columns = options.columns ?? 120
+  const rows = options.rows ?? defaultRows
+  const columns = options.columns ?? defaultColumns
   geometry(rows, columns)
-  const timeout = duration(options.timeout ?? 50)
+  const timeout = duration(options.timeout ?? defaultTimeoutSeconds)
   const pipeInput = options.input !== undefined
   if (options.input !== undefined && !(options.input instanceof Uint8Array)) {
     throw new TypeError('Terminal input must be bytes')
@@ -254,7 +261,7 @@ export const withTerminal = async <T>(
     const cleanup = new AbortController()
     const timer = setTimeout(() => {
       cleanup.abort(new Error('Terminal cleanup deadline exceeded'))
-    }, 30_000)
+    }, cleanupTimeoutMs)
     try {
       const result = await invoke(environment, 'request', { operation: 'close', path }, undefined, cleanup.signal)
       if (result !== null) {
