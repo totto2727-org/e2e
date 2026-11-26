@@ -26,9 +26,11 @@ vi.mock('testcontainers', async (importOriginal) => {
     ...actual,
     GenericContainer: class MockContainer {
       public readonly start = backend.start
-      public readonly withLabels = vi.fn().mockReturnThis()
-      public readonly withPullPolicy = vi.fn().mockReturnThis()
-      public readonly withStartupTimeout = vi.fn().mockReturnThis()
+      public readonly withLabels = vi.fn<testcontainers.GenericContainer['withLabels']>().mockReturnThis()
+      public readonly withPullPolicy = vi.fn<testcontainers.GenericContainer['withPullPolicy']>().mockReturnThis()
+      public readonly withStartupTimeout = vi
+        .fn<testcontainers.GenericContainer['withStartupTimeout']>()
+        .mockReturnThis()
     },
   }
 })
@@ -206,7 +208,7 @@ describe('Scope lifecycle', () => {
   test('startup failures retain their cause without invoking the callback', async () => {
     const cause = new Error('missing local image')
     backend.start.mockRejectedValue(cause)
-    const action = vi.fn(noop)
+    const action = vi.fn<typeof noop>(noop)
     await expect(withEnvironment('missing', action)).rejects.toMatchObject({ cause, name: 'DockerError' })
     expect(action).not.toHaveBeenCalled()
   })
@@ -251,7 +253,7 @@ describe('Scope lifecycle', () => {
     vi.useFakeTimers()
     const starting = Promise.withResolvers<typeof backend.container>()
     backend.start.mockReturnValue(starting.promise)
-    const action = vi.fn(noop)
+    const action = vi.fn<typeof noop>(noop)
     const assertion = expect(withEnvironment('local', action)).rejects.toBeInstanceOf(DeadlineError)
     await vi.advanceTimersByTimeAsync(60_000)
     await assertion
@@ -923,7 +925,9 @@ describe('Filesystem snapshots', () => {
         throw new Error('Expected file')
       }
       state.bytes.fill(2)
-      expect(snapshot).toStrictEqual({ entries: [{ path: '/file', state: { bytes: Buffer.from([0, 255]), kind: 'file' } }] })
+      expect(snapshot).toStrictEqual({
+        entries: [{ path: '/file', state: { bytes: Buffer.from([0, 255]), kind: 'file' } }],
+      })
       expect(Object.isFrozen(snapshot.entries)).toBe(true)
       expect(Object.isFrozen(snapshot)).toBe(true)
     })
