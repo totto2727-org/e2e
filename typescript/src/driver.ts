@@ -4,6 +4,8 @@ const installed = new WeakMap<Environment, string>()
 const installing = new WeakSet<Environment>()
 const writers = new WeakMap<Environment, (path: string, bytes: Uint8Array) => Promise<void>>()
 const cleanupExecutors = new WeakMap<Environment, (command: Command, signal: AbortSignal) => Promise<Result>>()
+const successfulExitCode = 0
+const maxByteValue = 255
 
 export const registerDriverCleanup = (
   environment: Environment,
@@ -42,7 +44,7 @@ export const installDriver = async (environment: Environment, executable: Uint8A
   try {
     const directory = await environment.run({ args: ['mktemp', '-d', '/tmp/caseyard-driver-XXXXXXXXXX'] })
     const path = directory.stdout.trimEnd()
-    if (directory.exitCode !== 0 || !/^\/tmp\/caseyard-driver-[A-Za-z0-9]+$/u.test(path)) {
+    if (directory.exitCode !== successfulExitCode || !/^\/tmp\/caseyard-driver-[A-Za-z0-9]+$/u.test(path)) {
       throw new Error(`Driver staging failed: ${directory.stderr}`)
     }
     const executablePath = `${path}/driver`
@@ -76,7 +78,9 @@ export const driverRecord = (value: unknown): Record<string, unknown> => {
 export const driverBytes = (value: unknown): Buffer => {
   if (
     !Array.isArray(value) ||
-    !value.every((item: unknown) => typeof item === 'number' && Number.isInteger(item) && item >= 0 && item <= 255)
+    !value.every(
+      (item: unknown) => typeof item === 'number' && Number.isInteger(item) && item >= 0 && item <= maxByteValue,
+    )
   ) {
     throw new Error('Invalid driver byte array')
   }
@@ -95,6 +99,20 @@ export interface DriverInvocation {
   request: object
   command?: Command
   cleanupSignal?: AbortSignal
+}
+
+const driverResponse = (result: Result): unknown => {
+  const response = driverRecord(decodeResponse(result))
+  if (response['ok'] === false) {
+    if (typeof response['error'] !== 'string') {
+      throw new TypeError('Invalid driver error')
+    }
+    throw new DriverError(response['error'], response['observation'])
+  }
+  if (result.exitCode !== successfulExitCode || response['ok'] !== true || !('value' in response)) {
+    throw new Error(`Driver failed: ${result.stderr}`)
+  }
+  return response['value']
 }
 
 export const invokeDriver = async (
@@ -118,15 +136,5 @@ export const invokeDriver = async (
     throw new Error('Missing driver cleanup executor')
   }
   const result = cleanupSignal && cleanup ? await cleanup(invocation, cleanupSignal) : await environment.run(invocation)
-  const response = driverRecord(decodeResponse(result))
-  if (response['ok'] === false) {
-    if (typeof response['error'] !== 'string') {
-      throw new TypeError('Invalid driver error')
-    }
-    throw new DriverError(response['error'], response['observation'])
-  }
-  if (result.exitCode !== 0 || response['ok'] !== true || !('value' in response)) {
-    throw new Error(`Driver failed: ${result.stderr}`)
-  }
-  return response['value']
+  return driverResponse(result)
 }

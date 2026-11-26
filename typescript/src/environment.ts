@@ -41,7 +41,7 @@ const pathValue = (path: string): void => {
   }
 }
 export const validateCommand = (command: Command): void => {
-  const args: readonly unknown[] = command.args
+  const args: Readonly<unknown[]> = command.args
   if (!Array.isArray(args) || typeof args[0] !== 'string' || args[0].length === 0) {
     throw new TypeError('Command requires a nonempty executable')
   }
@@ -80,6 +80,9 @@ const closeLateArchive = async (copying: Promise<NodeJS.ReadableStream>): Promis
 
 const regularFileMode = 0o644
 const driverFileMode = 0o755
+const successfulExitCode = 0
+const falsePredicateExitCode = 1
+const readlinkTerminator = '\n'
 
 export class DockerEnvironment implements Environment {
   private readonly container: StartedTestContainer
@@ -94,7 +97,7 @@ export class DockerEnvironment implements Environment {
     registerDriverCleanup(this, async (command, cleanupSignal) => await this.execute(command, cleanupSignal))
   }
 
-  public async snapshot(paths: readonly string[]): Promise<FilesystemSnapshot> {
+  public async snapshot(paths: Readonly<string[]>): Promise<FilesystemSnapshot> {
     this.signal.throwIfAborted()
     return await captureSnapshot(this, paths)
   }
@@ -211,10 +214,10 @@ export class DockerEnvironment implements Environment {
   private async probe(flag: string, path: string): Promise<boolean> {
     pathValue(path)
     const result = await this.run({ args: ['test', flag, path] })
-    if (result.exitCode !== 0 && result.exitCode !== 1) {
+    if (result.exitCode !== successfulExitCode && result.exitCode !== falsePredicateExitCode) {
       throw new DockerError(`Path probe failed: ${JSON.stringify(result)}`)
     }
-    return result.exitCode === 0
+    return result.exitCode === successfulExitCode
   }
 
   public async pathKind(path: string): Promise<PathKind> {
@@ -236,9 +239,9 @@ export class DockerEnvironment implements Environment {
   public async readSymlink(path: string): Promise<string> {
     pathValue(path)
     const result = await this.run({ args: ['readlink', '--', path] })
-    if (result.exitCode !== 0 || result.stderr !== '' || !result.stdout.endsWith('\n')) {
+    if (result.exitCode !== successfulExitCode || result.stderr !== '' || !result.stdout.endsWith(readlinkTerminator)) {
       throw new DockerError(`Symbolic link read failed: ${JSON.stringify(result)}`)
     }
-    return result.stdout.slice(0, -1)
+    return result.stdout.slice(0, -readlinkTerminator.length)
   }
 }

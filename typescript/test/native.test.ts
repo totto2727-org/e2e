@@ -25,12 +25,10 @@ vi.mock('testcontainers', async (importOriginal) => {
   return {
     ...actual,
     GenericContainer: class MockContainer {
-      public readonly start = backend.start
-      public readonly withLabels = vi.fn<testcontainers.GenericContainer['withLabels']>().mockReturnThis()
-      public readonly withPullPolicy = vi.fn<testcontainers.GenericContainer['withPullPolicy']>().mockReturnThis()
-      public readonly withStartupTimeout = vi
-        .fn<testcontainers.GenericContainer['withStartupTimeout']>()
-        .mockReturnThis()
+      public start = backend.start
+      public withLabels = vi.fn<testcontainers.GenericContainer['withLabels']>().mockReturnThis()
+      public withPullPolicy = vi.fn<testcontainers.GenericContainer['withPullPolicy']>().mockReturnThis()
+      public withStartupTimeout = vi.fn<testcontainers.GenericContainer['withStartupTimeout']>().mockReturnThis()
     },
   }
 })

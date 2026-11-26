@@ -33,7 +33,7 @@ const snapshot = (entries: FilesystemSnapshot['entries']): FilesystemSnapshot =>
 
 export const captureSnapshot = async (
   environment: Environment,
-  paths: readonly string[],
+  paths: Readonly<string[]>,
 ): Promise<FilesystemSnapshot> => {
   const ordered = [...new Set(paths)].toSorted()
   ordered.forEach((path) => {

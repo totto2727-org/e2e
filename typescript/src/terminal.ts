@@ -138,6 +138,14 @@ const geometry = (rows: number, columns: number): void => {
   }
 }
 
+const terminalErrorFromDriver = (failure: DriverError): TerminalError => {
+  const raw =
+    failure.observation === null || failure.observation === undefined ? undefined : record(failure.observation)
+  const captured =
+    raw && ('status' in raw ? observation(raw) : { stdout: bytes(raw['stdout']), terminal: bytes(raw['terminal']) })
+  return new TerminalError(failure.message, captured)
+}
+
 const invoke = async (
   environment: Environment,
   mode: 'start' | 'request',
@@ -149,10 +157,7 @@ const invoke = async (
     if (!(error instanceof DriverError)) {
       throw error
     }
-    const raw = error.observation === null || error.observation === undefined ? undefined : record(error.observation)
-    const captured =
-      raw && ('status' in raw ? observation(raw) : { stdout: bytes(raw['stdout']), terminal: bytes(raw['terminal']) })
-    throw new TerminalError(error.message, captured)
+    throw terminalErrorFromDriver(error)
   }
 }
 
