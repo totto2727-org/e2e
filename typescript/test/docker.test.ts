@@ -4,8 +4,8 @@ import { promisify } from 'node:util'
 
 import { afterAll, beforeAll, expect as expectFixture, test } from 'vitest'
 
-import { DeadlineError, installDriver, withTerminal, withEnvironment } from '../src/index.ts'
-import type { TerminalSession, Environment } from '../src/index.ts'
+import { DeadlineError, installDriver, withTerminal, withEnvironment } from '../src/caseyard.ts'
+import type { TerminalSession, Environment } from '../src/caseyard.ts'
 
 const image = 'e2e-example:local'
 // oxlint-disable-next-line typescript/strict-void-return -- Node's execFile returns a ChildProcess as well as taking a callback.

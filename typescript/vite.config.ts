@@ -10,7 +10,7 @@ export default defineConfig({
   pack: {
     clean: true,
     dts: true,
-    entry: ['src/index.ts'],
+    entry: { index: 'src/caseyard.ts' },
     format: ['esm'],
     platform: 'node',
   },

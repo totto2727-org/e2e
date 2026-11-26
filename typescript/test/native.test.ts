@@ -5,8 +5,8 @@ import tar from 'tar-stream'
 import * as testcontainers from 'testcontainers'
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { DeadlineError, DockerError, installDriver, withTerminal, withEnvironment } from '../src/index.ts'
-import type { FilesystemSnapshot, TerminalSession, Command, Environment } from '../src/index.ts'
+import { DeadlineError, DockerError, installDriver, withTerminal, withEnvironment } from '../src/caseyard.ts'
+import type { FilesystemSnapshot, TerminalSession, Command, Environment } from '../src/caseyard.ts'
 
 const backend = vi.hoisted(() => {
   const container = {
@@ -208,7 +208,7 @@ describe('environment startup', () => {
   })
 
   test('a pre-cancelled invocation never starts Testcontainers', async () => {
-    const reason = new Error('cancelled before setup')
+    const reason = Symbol('cancelled before setup')
     await expect(withEnvironment('local', noop, AbortSignal.abort(reason))).rejects.toBe(reason)
     expect(backend.start).not.toHaveBeenCalled()
   })
@@ -409,7 +409,7 @@ describe('archive cancellation', () => {
     const copying = Promise.withResolvers<NodeJS.ReadableStream>()
     backend.container.copyArchiveFromContainer.mockReturnValue(copying.promise)
     const stream = new PassThrough()
-    const reason = new Error('cancel before archive response')
+    const reason = Symbol('cancel before archive response')
     await expect(
       withEnvironment(
         'local',
@@ -431,7 +431,7 @@ describe('archive cancellation', () => {
     const controller = new AbortController()
     const stream = new PassThrough()
     backend.container.copyArchiveFromContainer.mockResolvedValue(stream)
-    const reason = new Error('cancel read')
+    const reason = Symbol('cancel read')
     await expect(
       withEnvironment(
         'local',
@@ -631,7 +631,7 @@ describe('scoped terminals', () => {
   test('terminal close already in progress survives parent cancellation', async () => {
     terminalBackend()
     const controller = new AbortController()
-    const reason = new Error('cancel during terminal close')
+    const reason = Symbol('cancel during terminal close')
     const closing = Promise.withResolvers<true>()
     const closed = Promise.withResolvers<Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>>>()
     const execution = withEnvironment(
