@@ -42,7 +42,7 @@ const pathValue = (path: string): void => {
 }
 export const validateCommand = (command: Command): void => {
   const args: Readonly<unknown[]> = command.args
-  if (!Array.isArray(args) || typeof args[0] !== 'string' || args[0].length === 0) {
+  if (!Array.isArray(args) || typeof args[0] !== 'string' || !args[0]) {
     throw new TypeError('Command requires a nonempty executable')
   }
   Iterator.from(args).forEach((arg) => {

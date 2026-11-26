@@ -169,7 +169,8 @@ describe('scope lifecycle', () => {
       withEnvironment('local', async (env) => {
         const { signal } = env
         callback.signal = signal
-        return await Promise.resolve(value)
+        await noop()
+        return value
       }),
     ).resolves.toBe(value)
     expect(callback.signal?.aborted).toBe(true)
@@ -541,7 +542,9 @@ const driverScoped = async (action: (env: Environment) => Promise<void>): Promis
   })
 }
 
-const driverResult = (value: unknown): Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>> => ({
+type DriverExecResult = Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>>
+
+const driverResult = (value: unknown): DriverExecResult => ({
   ...empty,
   output: '',
   stdout: JSON.stringify({ ok: true, value }),
@@ -558,15 +561,20 @@ const terminalObservation = {
 }
 
 const terminalBackend = (value: unknown = terminalObservation): void => {
-  backend.container.exec.mockImplementation(async (args) => {
+  const responseFor = (args: string | Readonly<string[]>): DriverExecResult => {
     if (args[1] === 'start') {
-      return await Promise.resolve(driverResult({ path: '/tmp/caseyard-pty-test/socket' }))
+      return driverResult({ path: '/tmp/caseyard-pty-test/socket' })
     }
     const request: unknown = JSON.parse(args[2] ?? '{}')
     if (typeof request === 'object' && request !== null && 'operation' in request && request.operation === 'close') {
-      return await Promise.resolve(driverResult(null))
+      return driverResult(null)
     }
-    return await Promise.resolve(driverResult(value))
+    return driverResult(value)
+  }
+  backend.container.exec.mockImplementation(async (args) => {
+    const response = responseFor(args)
+    await noop()
+    return response
   })
 }
 

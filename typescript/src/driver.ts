@@ -29,7 +29,7 @@ export const registerDriverWriter = (
  * @param {Uint8Array} executable Bytes of the Linux executable for the container architecture.
  */
 export const installDriver = async (environment: Environment, executable: Uint8Array): Promise<void> => {
-  if (!(executable instanceof Uint8Array) || executable.length === 0) {
+  if (!(executable instanceof Uint8Array) || !executable.byteLength) {
     throw new TypeError('Driver executable must be nonempty bytes')
   }
   environment.signal.throwIfAborted()
