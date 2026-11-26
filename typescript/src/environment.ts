@@ -80,9 +80,9 @@ const closeLateArchive = async (copying: Promise<NodeJS.ReadableStream>): Promis
 
 export class DockerEnvironment implements Environment {
   private readonly container: StartedTestContainer
-  readonly signal: AbortSignal
+  public readonly signal: AbortSignal
 
-  constructor(container: StartedTestContainer, signal: AbortSignal) {
+  public constructor(container: StartedTestContainer, signal: AbortSignal) {
     this.container = container
     this.signal = signal
     registerDriverWriter(this, async (path, bytes) => {
@@ -91,12 +91,12 @@ export class DockerEnvironment implements Environment {
     registerDriverCleanup(this, async (command, cleanupSignal) => await this.execute(command, cleanupSignal))
   }
 
-  async snapshot(paths: readonly string[]): Promise<FilesystemSnapshot> {
+  public async snapshot(paths: readonly string[]): Promise<FilesystemSnapshot> {
     this.signal.throwIfAborted()
     return await captureSnapshot(this, paths)
   }
 
-  async run(command: Command): Promise<Result> {
+  public async run(command: Command): Promise<Result> {
     return await this.execute(command, this.signal)
   }
 
@@ -134,7 +134,7 @@ export class DockerEnvironment implements Environment {
     }
   }
 
-  async writeFile(path: string, bytes: Uint8Array): Promise<void> {
+  public async writeFile(path: string, bytes: Uint8Array): Promise<void> {
     await this.write(path, bytes, 0o644)
   }
 
@@ -154,7 +154,7 @@ export class DockerEnvironment implements Environment {
     }
   }
 
-  async readFile(path: string): Promise<Buffer> {
+  public async readFile(path: string): Promise<Buffer> {
     pathValue(path)
     this.signal.throwIfAborted()
     const copying = this.container.copyArchiveFromContainer(path)
@@ -214,7 +214,7 @@ export class DockerEnvironment implements Environment {
     return result.exitCode === 0
   }
 
-  async pathKind(path: string): Promise<PathKind> {
+  public async pathKind(path: string): Promise<PathKind> {
     if (await this.probe('-L', path)) {
       return 'symlink'
     }
@@ -230,7 +230,7 @@ export class DockerEnvironment implements Environment {
     return 'other'
   }
 
-  async readSymlink(path: string): Promise<string> {
+  public async readSymlink(path: string): Promise<string> {
     pathValue(path)
     const result = await this.run({ args: ['readlink', '--', path] })
     if (result.exitCode !== 0 || result.stderr !== '' || !result.stdout.endsWith('\n')) {

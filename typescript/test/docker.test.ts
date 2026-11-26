@@ -26,10 +26,11 @@ beforeAll(async () => {
   fixture.baseline = await containers()
   fixture.imageID = await docker('image', 'inspect', '--format', '{{.Id}}', image)
 }, 30_000)
+
 afterAll(async () => {
   expectFixture(identities.length).toBeGreaterThan(0)
   expectFixture(new Set(identities).size).toBe(identities.length)
-  expectFixture(await containers()).toEqual(fixture.baseline)
+  expectFixture(await containers()).toStrictEqual(fixture.baseline)
   expectFixture(await docker('image', 'inspect', '--format', '{{.Id}}', image)).toBe(fixture.imageID)
 }, 30_000)
 

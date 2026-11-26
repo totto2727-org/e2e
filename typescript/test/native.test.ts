@@ -25,10 +25,10 @@ vi.mock('testcontainers', async (importOriginal) => {
   return {
     ...actual,
     GenericContainer: class MockContainer {
-      readonly start = backend.start
-      readonly withLabels = vi.fn().mockReturnThis()
-      readonly withPullPolicy = vi.fn().mockReturnThis()
-      readonly withStartupTimeout = vi.fn().mockReturnThis()
+      public readonly start = backend.start
+      public readonly withLabels = vi.fn().mockReturnThis()
+      public readonly withPullPolicy = vi.fn().mockReturnThis()
+      public readonly withStartupTimeout = vi.fn().mockReturnThis()
     },
   }
 })
@@ -87,12 +87,14 @@ describe('Commands', () => {
     })
     expect(backend.container.exec).not.toHaveBeenCalled()
   })
+
   test('nonzero application exit is a result with distinct streams', async () => {
     backend.container.exec.mockResolvedValue({ exitCode: 7, output: 'outerr', stderr: 'err', stdout: 'out' })
     await scoped(async (env) => {
-      await expect(env.run({ args: ['tool'] })).resolves.toEqual({ exitCode: 7, stderr: 'err', stdout: 'out' })
+      await expect(env.run({ args: ['tool'] })).resolves.toStrictEqual({ exitCode: 7, stderr: 'err', stdout: 'out' })
     })
   })
+
   test('preserves argv, empty arguments, working directory and environment values containing equals', async () => {
     await scoped(async (env) => {
       await env.run({ args: ['tool', '', 'a b'], env: ['A=two words', 'B=', 'C=a=b'], workingDir: '/work' })
@@ -102,6 +104,7 @@ describe('Commands', () => {
       workingDir: '/work',
     })
   })
+
   test('keeps special environment names and lets the last duplicate win', async () => {
     await scoped(async (env) => {
       await env.run({ args: ['tool'], env: ['__proto__=safe', 'constructor=value', 'A=old', 'A=new'] })
@@ -110,6 +113,7 @@ describe('Commands', () => {
       env: { A: 'new', ['__proto__']: 'safe', constructor: 'value' },
     })
   })
+
   test.each([-1, Number.NaN, 0.5])('rejects unavailable or invalid application exit code %j', async (exitCode) => {
     backend.container.exec.mockResolvedValue({ ...empty, exitCode, output: '' })
     await scoped(async (env) => {
@@ -120,6 +124,7 @@ describe('Commands', () => {
       })
     })
   })
+
   test('infrastructure diagnostics never become child stderr or an application exit', async () => {
     const cause = Object.assign(new Error('daemon failed'), { statusCode: 500 })
     backend.container.exec.mockRejectedValue(cause)
@@ -131,17 +136,19 @@ describe('Commands', () => {
       })
     })
   })
+
   test('returns unexpected stderr unchanged for framework assertions', async () => {
     backend.container.exec.mockResolvedValue({ ...empty, output: 'diagnostic', stderr: 'diagnostic' })
     await scoped(async (env) => {
-      await expect(env.run({ args: ['tool'] })).resolves.toEqual({ ...empty, stderr: 'diagnostic' })
+      await expect(env.run({ args: ['tool'] })).resolves.toStrictEqual({ ...empty, stderr: 'diagnostic' })
     })
   })
+
   test('returns the decoded text supplied by Testcontainers without trimming', async () => {
     const stdout = '\uFEFFhéllo\n'
     backend.container.exec.mockResolvedValue({ ...empty, output: stdout, stdout })
     await scoped(async (env) => {
-      await expect(env.run({ args: ['tool'] })).resolves.toEqual({ ...empty, stdout })
+      await expect(env.run({ args: ['tool'] })).resolves.toStrictEqual({ ...empty, stdout })
     })
   })
 })
@@ -160,6 +167,7 @@ describe('Scope lifecycle', () => {
     expect(callback.signal?.aborted).toBe(true)
     expect(backend.container.stop).toHaveBeenCalledWith({ remove: true, removeVolumes: true, timeout: 0 })
   })
+
   test.each([new Error('assertion failure'), 'arbitrary failure', undefined])(
     'preserves callback rejection identity: %j',
     async (failure) => {
@@ -167,6 +175,7 @@ describe('Scope lifecycle', () => {
       expect(backend.container.stop).toHaveBeenCalledOnce()
     },
   )
+
   test('retains callback and cleanup failures together', async () => {
     const failure = new Error('callback failed')
     const cleanup = new Error('cleanup failed')
@@ -176,20 +185,24 @@ describe('Scope lifecycle', () => {
       name: 'AggregateError',
     })
   })
+
   test('reports cleanup failure alone', async () => {
     const cause = new Error('cleanup failed')
     backend.container.stop.mockRejectedValue(cause)
     await expect(scoped(noop)).rejects.toMatchObject({ cause, name: 'DockerError' })
   })
+
   test.each(['', 'image\0name'])('rejects invalid image %j before startup', async (image) => {
     await expect(withEnvironment(image, noop)).rejects.toBeInstanceOf(TypeError)
     expect(backend.start).not.toHaveBeenCalled()
   })
+
   test('a pre-cancelled invocation never starts Testcontainers', async () => {
     const reason = new Error('cancelled before setup')
     await expect(withEnvironment('local', noop, AbortSignal.abort(reason))).rejects.toBe(reason)
     expect(backend.start).not.toHaveBeenCalled()
   })
+
   test('startup failures retain their cause without invoking the callback', async () => {
     const cause = new Error('missing local image')
     backend.start.mockRejectedValue(cause)
@@ -197,6 +210,7 @@ describe('Scope lifecycle', () => {
     await expect(withEnvironment('missing', action)).rejects.toMatchObject({ cause, name: 'DockerError' })
     expect(action).not.toHaveBeenCalled()
   })
+
   test('cancellation reaches callback code and cleanup remains independent', async () => {
     const controller = new AbortController()
     const reason = new Error('cancelled by test')
@@ -213,6 +227,7 @@ describe('Scope lifecycle', () => {
     ).rejects.toBe(reason)
     expect(backend.container.stop).toHaveBeenCalledOnce()
   })
+
   test('command timeout releases the scope even when Testcontainers exec never resolves', async () => {
     vi.useFakeTimers()
     backend.container.exec.mockReturnValue(Promise.withResolvers<never>().promise)
@@ -231,6 +246,7 @@ describe('Scope lifecycle', () => {
     await assertion
     expect(backend.container.stop).toHaveBeenCalledOnce()
   })
+
   test('the startup wait has a deadline and removes a container that resolves late', async () => {
     vi.useFakeTimers()
     const starting = Promise.withResolvers<typeof backend.container>()
@@ -244,6 +260,7 @@ describe('Scope lifecycle', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(backend.container.stop).toHaveBeenCalledOnce()
   })
+
   test('late-start cleanup failures produce a Testcontainers diagnostic', async () => {
     vi.useFakeTimers()
     const starting = Promise.withResolvers<typeof backend.container>()
@@ -261,6 +278,7 @@ describe('Scope lifecycle', () => {
       containerId: 'case-container',
     })
   })
+
   test('cleanup waiting has its own fresh 30-second budget', async () => {
     vi.useFakeTimers()
     backend.container.stop.mockReturnValue(Promise.withResolvers<never>().promise)
@@ -268,6 +286,7 @@ describe('Scope lifecycle', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     await assertion
   })
+
   test('does not add a fixed concurrency queue', async () => {
     const ready = Promise.withResolvers<true>()
     const release = Promise.withResolvers<true>()
@@ -297,6 +316,7 @@ describe('File operations', () => {
     expect(backend.container.copyContentToContainer).not.toHaveBeenCalled()
     expect(backend.container.copyArchiveFromContainer).not.toHaveBeenCalled()
   })
+
   test('writes exact bytes and mode 0644 through Testcontainers', async () => {
     const bytes = Buffer.from([0, 255, 10, 13, 1])
     await scoped(async (env) => {
@@ -306,6 +326,7 @@ describe('File operations', () => {
       { content: bytes, mode: 0o644, target: '/workspace/binary' },
     ])
   })
+
   test('does not create missing parent directories', async () => {
     backend.container.exec.mockResolvedValue({ ...empty, exitCode: 1, output: '' })
     await scoped(async (env) => {
@@ -313,13 +334,15 @@ describe('File operations', () => {
     })
     expect(backend.container.copyContentToContainer).not.toHaveBeenCalled()
   })
+
   test('reads exact bytes from the archive supplied by Testcontainers', async () => {
     const bytes = Buffer.from([0, 255, 10, 13, 1])
     backend.container.copyArchiveFromContainer.mockResolvedValue(archive([{ bytes, name: 'binary' }]))
     await scoped(async (env) => {
-      await expect(env.readFile('/workspace/binary')).resolves.toEqual(bytes)
+      await expect(env.readFile('/workspace/binary')).resolves.toStrictEqual(bytes)
     })
   })
+
   test.each([
     { entries: [] },
     { entries: [{ name: 'dir', type: 'directory' as const }] },
@@ -331,6 +354,7 @@ describe('File operations', () => {
       await expect(env.readFile('/file')).rejects.toBeInstanceOf(DockerError)
     })
   })
+
   test('archive transfer errors retain their original cause', async () => {
     const cause = new Error('archive transfer failed')
     backend.container.copyArchiveFromContainer.mockRejectedValue(cause)
@@ -338,6 +362,7 @@ describe('File operations', () => {
       await expect(env.readFile('/file')).rejects.toMatchObject({ cause, name: 'DockerError' })
     })
   })
+
   test('write transfer errors retain their original cause', async () => {
     const cause = new Error('copy failed')
     backend.container.copyContentToContainer.mockRejectedValue(cause)
@@ -345,12 +370,14 @@ describe('File operations', () => {
       await expect(env.writeFile('/file', Buffer.alloc(0))).rejects.toMatchObject({ cause, name: 'DockerError' })
     })
   })
+
   test('truncated archive streams reject instead of producing partial file bytes', async () => {
     backend.container.copyArchiveFromContainer.mockResolvedValue(Readable.from([Buffer.from('not a tar archive')]))
     await scoped(async (env) => {
       await expect(env.readFile('/file')).rejects.toThrow()
     })
   })
+
   test('closes archive responses that arrive after cancellation', async () => {
     const controller = new AbortController()
     const copying = Promise.withResolvers<NodeJS.ReadableStream>()
@@ -372,6 +399,7 @@ describe('File operations', () => {
     ).rejects.toBe(reason)
     expect(stream.destroyed).toBe(true)
   })
+
   test('cancellation closes an archive stream already returned by Testcontainers', async () => {
     const controller = new AbortController()
     const stream = new PassThrough()
@@ -659,7 +687,7 @@ describe('Scoped terminals', () => {
       await expect(
         withTerminal(env, { args: ['tool', ''], env: ['A=b=c'], workingDir: '/workspace' }, {}, async (session) => {
           handle.session = session
-          expect(await session.observe()).toEqual({
+          expect(await session.observe()).toStrictEqual({
             ...terminalObservation,
             stdout: Buffer.from([0, 255, 27]),
             terminal: Buffer.from([27, 91, 65]),
@@ -743,7 +771,7 @@ describe('Scoped terminals', () => {
       await withTerminal(env, { args: ['tool'] }, { input: Buffer.from([0, 255]) }, async (session) => {
         await expect(session.send(Buffer.from('x'))).rejects.toThrow('pipe')
         const terminalObservationResult = await session.wait()
-        expect(terminalObservationResult.unreadInput).toEqual(Buffer.from([10]))
+        expect(terminalObservationResult.unreadInput).toStrictEqual(Buffer.from([10]))
       })
     })
   })
@@ -820,7 +848,7 @@ describe('Filesystem snapshots', () => {
         throw new Error('Expected symlink')
       }
       state.target.fill(1)
-      expect(snapshot).toEqual({
+      expect(snapshot).toStrictEqual({
         entries: [{ path: '/link', state: { kind: 'symlink', target: Buffer.from([255, 10]) } }],
       })
     })
@@ -829,7 +857,7 @@ describe('Filesystem snapshots', () => {
   test('empty explicit path sets do not execute or require driver installation', async () => {
     await scoped(async (env) => {
       const observedSnapshot = await env.snapshot([])
-      expect(observedSnapshot.entries).toEqual([])
+      expect(observedSnapshot.entries).toStrictEqual([])
     })
     expect(backend.container.exec).not.toHaveBeenCalled()
   })
@@ -854,7 +882,7 @@ describe('Filesystem snapshots', () => {
     )
     await driverScoped(async (env) => {
       const observedSnapshot = await env.snapshot(['/link'])
-      expect(observedSnapshot.entries).toEqual([{ path: '/link', state: { kind: 'symlink', target } }])
+      expect(observedSnapshot.entries).toStrictEqual([{ path: '/link', state: { kind: 'symlink', target } }])
     })
   })
 
@@ -870,7 +898,7 @@ describe('Filesystem snapshots', () => {
     )
     await driverScoped(async (env) => {
       const observedSnapshot = await env.snapshot(['/missing', '/link', '/file', '/dir', '/file'])
-      expect(observedSnapshot.entries).toEqual([
+      expect(observedSnapshot.entries).toStrictEqual([
         { path: '/dir', state: { kind: 'directory' } },
         { path: '/file', state: { bytes, kind: 'file' } },
         { path: '/link', state: { kind: 'symlink', target: Buffer.from('../absent\n') } },
@@ -895,7 +923,7 @@ describe('Filesystem snapshots', () => {
         throw new Error('Expected file')
       }
       state.bytes.fill(2)
-      expect(snapshot).toEqual({ entries: [{ path: '/file', state: { bytes: Buffer.from([0, 255]), kind: 'file' } }] })
+      expect(snapshot).toStrictEqual({ entries: [{ path: '/file', state: { bytes: Buffer.from([0, 255]), kind: 'file' } }] })
       expect(Object.isFrozen(snapshot.entries)).toBe(true)
       expect(Object.isFrozen(snapshot)).toBe(true)
     })
@@ -913,7 +941,7 @@ describe('Filesystem snapshots', () => {
     await driverScoped(async (env) => {
       const snapshot = await env.snapshot(['/target', '/missing', '/content', '/directory'])
       expect(snapshot).toMatchSnapshot()
-      expect(snapshot).toEqual({
+      expect(snapshot).toStrictEqual({
         entries: [
           { path: '/content', state: { bytes: Buffer.from([0, 255, 13, 10]), kind: 'file' } },
           { path: '/directory', state: { kind: 'directory' } },
@@ -935,8 +963,8 @@ describe('Filesystem snapshots', () => {
       driverResult([{ data: [0, 255], kind: 'file', path: '/file', target: [] }]),
     )
     await driverScoped(async (env) => {
-      expect(await env.snapshot(['/file'])).not.toEqual({ entries: [entry] })
-      expect(await env.snapshot(['/file'])).not.toEqual({ entries: [] })
+      expect(await env.snapshot(['/file'])).not.toStrictEqual({ entries: [entry] })
+      expect(await env.snapshot(['/file'])).not.toStrictEqual({ entries: [] })
     })
   })
 
@@ -945,7 +973,7 @@ describe('Filesystem snapshots', () => {
       driverResult([{ data: [], kind: 'symlink', path: '/link', target: [255] }]),
     )
     await driverScoped(async (env) => {
-      expect(await env.snapshot(['/link'])).not.toEqual({
+      expect(await env.snapshot(['/link'])).not.toStrictEqual({
         entries: [{ path: '/link', state: { kind: 'symlink', target: Buffer.from([254]) } }],
       })
     })
@@ -1000,8 +1028,8 @@ describe('Filesystem snapshots', () => {
     const baseline: FilesystemSnapshot = { entries: [{ path: '/path', state: { kind: 'missing' } }] }
     await driverScoped(async (env) => {
       const observedSnapshot = await env.snapshot(baseline.entries.map(({ path }) => path))
-      expect(observedSnapshot.entries).toEqual([{ path: '/path', state: { kind: 'directory' } }])
+      expect(observedSnapshot.entries).toStrictEqual([{ path: '/path', state: { kind: 'directory' } }])
     })
-    expect(baseline.entries).toEqual([{ path: '/path', state: { kind: 'missing' } }])
+    expect(baseline.entries).toStrictEqual([{ path: '/path', state: { kind: 'missing' } }])
   })
 })

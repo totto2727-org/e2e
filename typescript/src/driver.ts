@@ -49,9 +49,9 @@ export const installDriver = async (environment: Environment, executable: Uint8A
 }
 
 export class DriverError extends Error {
-  readonly observation: unknown
+  public readonly observation: unknown
 
-  constructor(message: string, observation: unknown) {
+  public constructor(message: string, observation: unknown) {
     super(message)
     this.name = 'DriverError'
     this.observation = observation
