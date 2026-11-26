@@ -125,15 +125,10 @@ test.concurrent('physical paths', async ({ expect, signal }) => {
     async (env) => {
       await checkIdentity(env)
       await env.writeFile('/workspace/result.txt', Buffer.from('fixture\n'))
-      for (const args of [
-        ['mkdir', '/workspace/directory'],
-        ['ln', '-s', 'result.txt', '/workspace/link'],
-        ['ln', '-s', 'missing.txt', '/workspace/dangling'],
-        ['ln', '-s', 'directory', '/workspace/directory-link'],
-      ]) {
-        // oxlint-disable-next-line no-await-in-loop -- These fixture commands depend on earlier filesystem changes.
-        expect(await env.run({ args })).toEqual(empty)
-      }
+      expect(await env.run({ args: ['mkdir', '/workspace/directory'] })).toStrictEqual(empty)
+      expect(await env.run({ args: ['ln', '-s', 'result.txt', '/workspace/link'] })).toStrictEqual(empty)
+      expect(await env.run({ args: ['ln', '-s', 'missing.txt', '/workspace/dangling'] })).toStrictEqual(empty)
+      expect(await env.run({ args: ['ln', '-s', 'directory', '/workspace/directory-link'] })).toStrictEqual(empty)
       expect(await env.pathKind('/workspace/result.txt')).toBe('file')
       expect(await env.pathKind('/workspace/directory')).toBe('directory')
       expect(await env.pathKind('/workspace/missing.txt')).toBe('missing')

@@ -166,11 +166,11 @@ export const withTerminal = async <T>(
 ): Promise<T> => {
   validateCommand(command)
   // Validate environment entries before a session can be created.
-  for (const entry of command.env ?? []) {
+  Iterator.from(command.env ?? []).forEach((entry) => {
     if (entry.indexOf('=') < 1) {
       throw new TypeError('Environment entries must use NAME=value')
     }
-  }
+  })
   const rows = options.rows ?? 40
   const columns = options.columns ?? 120
   geometry(rows, columns)

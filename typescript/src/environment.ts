@@ -45,15 +45,15 @@ export const validateCommand = (command: Command): void => {
   if (!Array.isArray(args) || typeof args[0] !== 'string' || args[0].length === 0) {
     throw new TypeError('Command requires a nonempty executable')
   }
-  for (const arg of args) {
+  Iterator.from(args).forEach((arg) => {
     text(arg, 'Argument')
-  }
+  })
   if (command.workingDir !== undefined) {
     text(command.workingDir, 'Working directory')
   }
-  for (const entry of command.env ?? []) {
+  Iterator.from(command.env ?? []).forEach((entry) => {
     text(entry, 'Environment entry')
-  }
+  })
 }
 
 export interface Environment {

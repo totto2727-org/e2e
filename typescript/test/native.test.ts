@@ -64,9 +64,9 @@ const scoped = async (action: (environment: Environment) => Promise<void>): Prom
 
 const archive = (entries: { name: string; bytes?: Buffer; type?: 'file' | 'directory' | 'symlink' }[]): Readable => {
   const pack = tar.pack()
-  for (const entry of entries) {
+  entries.forEach((entry) => {
     pack.entry({ linkname: 'target', name: entry.name, type: entry.type ?? 'file' }, entry.bytes ?? Buffer.alloc(0))
-  }
+  })
   pack.finalize()
   return Readable.from(pack)
 }
@@ -441,9 +441,9 @@ describe('Physical path observations', () => {
     { exits: [1, 1, 1, 1], kind: 'missing' },
     { exits: [1, 1, 1, 0], kind: 'other' },
   ])('classifies physical $kind without reading its content or target', async ({ exits, kind }) => {
-    for (const exitCode of exits) {
+    exits.forEach((exitCode) => {
       backend.container.exec.mockResolvedValueOnce({ ...empty, exitCode, output: '' })
-    }
+    })
     await scoped(async (env) => {
       await expect(env.pathKind('/path')).resolves.toBe(kind)
     })
@@ -452,9 +452,9 @@ describe('Physical path observations', () => {
   })
 
   test.each([0, 1, 2, 3])('probe failure at step %i is not absence', async (step) => {
-    for (const _index of Array.from({ length: step })) {
+    Array.from({ length: step }).forEach(() => {
       backend.container.exec.mockResolvedValueOnce({ ...empty, exitCode: 1, output: '' })
-    }
+    })
     backend.container.exec.mockResolvedValueOnce({ ...empty, exitCode: 2, output: '', stderr: 'probe failed' })
     await scoped(async (env) => {
       await expect(env.pathKind('/path')).rejects.toBeInstanceOf(DockerError)

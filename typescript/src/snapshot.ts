@@ -36,11 +36,11 @@ export const captureSnapshot = async (
   paths: readonly string[],
 ): Promise<FilesystemSnapshot> => {
   const ordered = [...new Set(paths)].toSorted()
-  for (const path of ordered) {
+  ordered.forEach((path) => {
     if (typeof path !== 'string' || !path || path.includes('\0')) {
       throw new TypeError('Snapshot paths must be nonempty NUL-free strings')
     }
-  }
+  })
   if (!ordered.length) {
     return snapshot([])
   }
@@ -48,8 +48,7 @@ export const captureSnapshot = async (
   if (!Array.isArray(states) || states.length !== ordered.length) {
     throw new Error('Invalid snapshot classification response')
   }
-  const entries: SnapshotEntry[] = []
-  for (const [index, path] of ordered.entries()) {
+  const entries = ordered.map((path, index): SnapshotEntry => {
     const state = driverRecord(states[index])
     if (state['path'] !== path) {
       throw new Error('Invalid snapshot path')
@@ -62,27 +61,24 @@ export const captureSnapshot = async (
         if (data.length || target.length) {
           throw new Error('Invalid snapshot state payload')
         }
-        entries.push({ path, state: { kind: state['kind'] } })
-        break
+        return { path, state: { kind: state['kind'] } }
       }
       case 'file': {
         if (target.length) {
           throw new Error('Invalid regular file target')
         }
-        entries.push({ path, state: { bytes: data, kind: 'file' } })
-        break
+        return { path, state: { bytes: data, kind: 'file' } }
       }
       case 'symlink': {
         if (data.length) {
           throw new Error('Invalid symbolic link content')
         }
-        entries.push({ path, state: { kind: 'symlink', target } })
-        break
+        return { path, state: { kind: 'symlink', target } }
       }
       default: {
         throw new Error('Unsupported snapshot state')
       }
     }
-  }
+  })
   return snapshot(entries)
 }
