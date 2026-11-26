@@ -73,7 +73,7 @@ const archive = (entries: { name: string; bytes?: Buffer; type?: 'file' | 'direc
   return Readable.from(pack)
 }
 
-describe('Commands', () => {
+describe('commands', () => {
   test.each<Command>([
     { args: [] },
     { args: [''] },
@@ -161,7 +161,7 @@ describe('Commands', () => {
   })
 })
 
-describe('Scope lifecycle', () => {
+describe('scope lifecycle', () => {
   test('returns arbitrary callback results after cleanup and closes its signal', async () => {
     const value = { value: 42 }
     const callback: { signal?: AbortSignal } = {}
@@ -261,9 +261,10 @@ describe('Scope lifecycle', () => {
     const starting = Promise.withResolvers<typeof backend.container>()
     backend.start.mockReturnValue(starting.promise)
     const action = vi.fn<typeof noop>(noop)
-    const assertion = expect(withEnvironment('local', action)).rejects.toBeInstanceOf(DeadlineError)
-    await vi.advanceTimersByTimeAsync(60_000)
-    await assertion
+    await Promise.all([
+      expect(withEnvironment('local', action)).rejects.toBeInstanceOf(DeadlineError),
+      vi.advanceTimersByTimeAsync(60_000),
+    ])
     expect(action).not.toHaveBeenCalled()
     starting.resolve(backend.container)
     await vi.advanceTimersByTimeAsync(0)
@@ -278,9 +279,7 @@ describe('Scope lifecycle', () => {
     const diagnostic = vi.spyOn(testcontainers.log, 'error').mockImplementation(() => {
       // Capture the diagnostic without emitting it.
     })
-    const assertion = expect(scoped(noop)).rejects.toBeInstanceOf(DeadlineError)
-    await vi.advanceTimersByTimeAsync(60_000)
-    await assertion
+    await Promise.all([expect(scoped(noop)).rejects.toBeInstanceOf(DeadlineError), vi.advanceTimersByTimeAsync(60_000)])
     starting.resolve(backend.container)
     await vi.advanceTimersByTimeAsync(0)
     expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('Late-start container cleanup failed'), {
@@ -291,9 +290,7 @@ describe('Scope lifecycle', () => {
   test('cleanup waiting has its own fresh 30-second budget', async () => {
     vi.useFakeTimers()
     backend.container.stop.mockReturnValue(Promise.withResolvers<never>().promise)
-    const assertion = expect(scoped(noop)).rejects.toBeInstanceOf(DeadlineError)
-    await vi.advanceTimersByTimeAsync(30_000)
-    await assertion
+    await Promise.all([expect(scoped(noop)).rejects.toBeInstanceOf(DeadlineError), vi.advanceTimersByTimeAsync(30_000)])
   })
 
   test('does not add a fixed concurrency queue', async () => {
@@ -316,7 +313,7 @@ describe('Scope lifecycle', () => {
   })
 })
 
-describe('File operations', () => {
+describe('file operations', () => {
   test.each(['', 'bad\0path'])('rejects invalid file path %j before transfer', async (path) => {
     expect.hasAssertions()
     await scoped(async (env) => {
@@ -440,7 +437,7 @@ describe('File operations', () => {
   })
 })
 
-describe('Physical path observations', () => {
+describe('physical path observations', () => {
   test.each(['pathKind', 'readSymlink'] as const)('%s rejects invalid paths before execution', async (method) => {
     expect.hasAssertions()
     await scoped(async (env) => {
@@ -554,7 +551,7 @@ const terminalBackend = (value: unknown = terminalObservation): void => {
   })
 }
 
-describe('Static driver installation', () => {
+describe('static driver installation', () => {
   test('concurrent install attempts cannot stage or overwrite a second driver', async () => {
     expect.hasAssertions()
     const staging = Promise.withResolvers<Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>>>()
@@ -611,7 +608,7 @@ describe('static driver staging', () => {
   })
 })
 
-describe('Scoped terminals', () => {
+describe('scoped terminals', () => {
   test('terminal close already in progress survives parent cancellation', async () => {
     terminalBackend()
     const controller = new AbortController()
@@ -871,7 +868,7 @@ describe('Scoped terminals', () => {
   })
 })
 
-describe('Filesystem snapshots', () => {
+describe('filesystem snapshots', () => {
   test('defensively copies arbitrary link target bytes on observation', async () => {
     expect.hasAssertions()
     backend.container.exec.mockResolvedValue(
