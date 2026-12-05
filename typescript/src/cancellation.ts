@@ -1,4 +1,4 @@
-/** Bound caller waiting without pretending to cancel Testcontainers' underlying request. */
+/** Bound caller waiting without cancelling the underlying operation. */
 export async function untilCancelled<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
   let abort!: () => void
   const cancelled = new Promise<never>((_resolve, reject) => {
