@@ -29,6 +29,8 @@ Use Caseyard for container, command, and file operations.
 Use the setup instructions in your language guide.
 The Go, Haskell, and Rust libraries do not require JavaScript tools.
 
+For a TypeScript test that does not need an OCI image, see the [experimental unkernel backend](./typescript/README.md#experimental-unkernel-backend).
+
 ### Static driver for snapshots and terminals
 
 Snapshots and terminals also require a caller-supplied static Linux driver.

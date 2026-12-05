@@ -117,6 +117,9 @@ Keep the shared image free of Python and Go so acceptance verifies post-start ex
 Use `vp run @totto2727/caseyard-go#ci` or the corresponding Haskell, TypeScript, or Rust package name to select one graph.
 Standalone language Docker commands require the prebuilt fixture image.
 
+Run `vp run @totto2727/caseyard#e2e:unkernel` from the root Nix shell to verify the experimental TypeScript backend.
+It uses the bundled Linux guest and the arm64 driver. It does not use Docker or download a distro image.
+
 | Working directory | Native selection                                                        | Docker selection                                                         |
 | ----------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `go/`             | `go test -race ./...`                                                   | `go test -race -tags=e2e ./e2e`                                          |
