@@ -88,7 +88,39 @@ Use the same `Environment` methods and assertions as with Docker. For snapshots 
 The guest needs `tar` for file transfers. The SDK buffers up to 64 MiB per output stream, including the tar archive for file reads.
 The scope has a 60-second execution budget and a fresh 30-second cleanup budget. A signal that terminates a guest command without an exit code produces `ExecutionError`.
 
-Docker remains the backend for existing tests and OCI images. [tabc v1.2.0](https://github.com/fzakaria/tabc/tree/v1.2.0) can boot OCI images without Docker, but its standalone Docker-compatible API lacks image import and container file archive endpoints. It cannot replace the Docker endpoint used by Caseyard.
+## Experimental Timmy backend
+
+Use [Timmy v0.1.3](https://github.com/adrianliechti/timmy/releases/tag/v0.1.3) to test Linux OCI images without a Docker daemon or socket. Install the Timmy CLI separately and put it on `PATH`. Use `timmy build` or `timmy image load` to prepare your image in Timmy's local store. Caseyard uses that store, not Docker's. Pass `pull: 'missing'` to let Timmy fetch an image that is not local.
+
+Build the [Caseyard driver](../docs/driver.md) from the same Caseyard revision as the TypeScript package. Use the driver for the image architecture and supply its executable path. The following example assumes you have built a `linux/arm64` image named `my-application:local` with Timmy.
+
+```ts
+import { withTimmyEnvironment } from '@totto2727/caseyard/timmy'
+import { test } from 'vitest'
+
+test('greeting with Timmy', async ({ expect, signal }) => {
+  await withTimmyEnvironment(
+    'my-application:local',
+    async (environment) => {
+      expect(await environment.run({ args: ['my-application', 'hello'] })).toEqual({
+        exitCode: 0,
+        stdout: 'hello\n',
+        stderr: '',
+      })
+    },
+    { platform: 'linux/arm64', driverPath: './target/driver-linux-arm64', signal },
+  )
+})
+```
+
+Pass `platform: 'linux/amd64'` and an amd64 driver for amd64 images. Use `executable` if Timmy is not on `PATH`.
+Each scope starts one Timmy process and one guest. The driver replaces the image's entrypoint and command, but runs with the image's user, environment, and working directory. Start applications explicitly from your test. The driver is already available for snapshots and terminals. Do not call `installDriver` for this backend.
+
+No host service remains after the scope. The only host file mounted by Caseyard is the read-only driver. The 60-second execution budget includes startup, and cleanup has a fresh 30-second budget. Cancellation ends the entire guest and may lose buffered output. Use the Docker backend if your test requires the original image entrypoint, Docker networks, or a Docker-compatible API. Use trusted images and binaries. This backend is not a hardened sandbox.
+
+Each file transfer and each command output stream is limited to 16 MiB.
+
+To run the acceptance suite from the repository, use `vp run @totto2727/caseyard#e2e:timmy`. Set `CASEYARD_TIMMY` to use a CLI outside `PATH`. Set `CASEYARD_TIMMY_ARCH=amd64` or `arm64` to test a guest architecture different from the host.
 
 ## Values and operations
 

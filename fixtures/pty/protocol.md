@@ -81,3 +81,20 @@ The server watchdog always kills the owned process group even when the client di
 When the image's PID 1 does not reap adopted processes, an exited session server can remain as a zombie until container teardown.
 Scoped cleanup stops the application and server, but does not promise that an arbitrary image reaps every orphan process.
 A public terminal handle must not let consumers issue arbitrary driver JSON or inspect a Docker client.
+
+## Stdio scope transport
+
+The Timmy backend mounts the driver read-only and runs `caseyard-driver serve-stdio` in one guest per scope.
+The control pipe carries newline-delimited UTF-8 JSON. The driver first writes `{"ready":1}`. Each host request has a positive safe integer `id`, a unique identifier within the scope, and an `op`.
+
+| Operation  | Request fields                                       | Successful `value`                                  |
+| ---------- | ---------------------------------------------------- | --------------------------------------------------- |
+| `run`      | `argv`, `env` (name-to-value object), optional `cwd` | `{exitCode, stdout, stderr}` with base64 streams.   |
+| `read`     | `path`                                               | Base64 file bytes. Reject non-regular leaves.       |
+| `write`    | `path`, base64 `data`, `mode` (`420` or `493`)       | `null`. The parent directory must exist.            |
+| `kind`     | `path`                                               | `missing`, `file`, `directory`, `symlink`, `other`. |
+| `readlink` | `path`                                               | Base64 literal target bytes.                        |
+
+Responses may arrive out of order. Each is `{"id":ID,"ok":true,"value":VALUE}` or `{"id":ID,"ok":false,"error":"diagnostic"}`. A failed `run` may also return `partial` with base64 `stdout` and `stderr`, without an exit code. Nonzero application exits are successful `run` replies. The guest never uses the control pipe as the application's stdin. Snapshot and terminal requests run the mounted driver in its original mode through `run`.
+
+Frames are limited to 64 MiB including the newline. File contents and each command output stream are limited to 16 MiB before base64 encoding. The host closes stdin at scope exit and waits for the Timmy process, with signal escalation if it does not exit. There is no host listener or cross-scope control endpoint.

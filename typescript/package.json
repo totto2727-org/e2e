@@ -21,6 +21,10 @@
     "./unkernel": {
       "types": "./dist/unkernel.d.mts",
       "import": "./dist/unkernel.mjs"
+    },
+    "./timmy": {
+      "types": "./dist/timmy.d.mts",
+      "import": "./dist/timmy.mjs"
     }
   },
   "publishConfig": {

@@ -8,10 +8,11 @@ export default defineConfig({
       { test: { name: 'package', include: ['test/package.test.mjs'] } },
       { test: { name: 'docker', include: ['test/docker.test.ts'], testTimeout: 125_000 } },
       { test: { name: 'unkernel', include: ['test/unkernel.test.ts'], testTimeout: 95_000 } },
+      { test: { name: 'timmy', include: ['test/timmy.test.ts'], testTimeout: 95_000 } },
     ],
   },
   pack: {
-    entry: ['src/index.ts', 'src/unkernel.ts'],
+    entry: ['src/index.ts', 'src/unkernel.ts', 'src/timmy.ts'],
     format: ['esm'],
     platform: 'node',
     dts: true,
@@ -28,6 +29,11 @@ export default defineConfig({
       e2e: { command: 'vp test run --project docker', cache: false },
       'e2e:unkernel': {
         command: 'vp test run --project unkernel',
+        dependsOn: ['build', '@totto2727/caseyard-go#build:driver'],
+        cache: false,
+      },
+      'e2e:timmy': {
+        command: 'vp test run --project timmy',
         dependsOn: ['build', '@totto2727/caseyard-go#build:driver'],
         cache: false,
       },
