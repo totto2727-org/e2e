@@ -30,12 +30,13 @@ Use the setup instructions in your language guide.
 The Go, Haskell, and Rust libraries do not require JavaScript tools.
 
 For a TypeScript test that does not need an OCI image, see the [experimental unkernel backend](./typescript/README.md#experimental-unkernel-backend).
+For a TypeScript test that needs an OCI image without a Docker daemon, see the [experimental Timmy backend](./typescript/README.md#experimental-timmy-backend).
 
 ### Static driver for snapshots and terminals
 
 Snapshots and terminals also require a caller-supplied static Linux driver.
 Follow [driver setup](./docs/driver.md) to build it for the container architecture and install it inside each environment scope.
-Command and file APIs do not require the driver.
+Only the Timmy backend also requires the driver for command and file operations.
 
 ## Purpose and boundaries
 

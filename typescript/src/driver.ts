@@ -5,6 +5,10 @@ const installing = new WeakSet<Environment>()
 const writers = new WeakMap<Environment, (path: string, bytes: Uint8Array) => Promise<void>>()
 const cleanupExecutors = new WeakMap<Environment, (command: Command, signal: AbortSignal) => Promise<Result>>()
 
+export function registerMountedDriver(environment: Environment, executable: string): void {
+  installed.set(environment, executable)
+}
+
 export function registerDriverCleanup(
   environment: Environment,
   execute: (command: Command, signal: AbortSignal) => Promise<Result>,

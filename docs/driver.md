@@ -1,7 +1,7 @@
 # Install the snapshot and terminal driver
 
 For test authors who need [snapshots or terminal sessions](../README.md#file-state-snapshots).
-Command and file APIs do not need this driver.
+Only the [experimental Timmy backend](../typescript/README.md#experimental-timmy-backend) also needs the driver for command and file operations.
 
 ## Requirements
 
@@ -33,6 +33,8 @@ done
 > An incompatible driver fails without an automatic fallback.
 
 ## Install in each test scope
+
+For Timmy, pass the driver's path to `withTimmyEnvironment` instead of installing its bytes after startup.
 
 Read the matching executable on the host, then pass its bytes to the language's install operation after environment creation.
 
