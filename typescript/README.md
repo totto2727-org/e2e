@@ -54,6 +54,42 @@ There is no `/vitest` adapter.
 > Forward `context.signal` to stop waiting for library operations when Vitest cancels the test.
 > The library cannot terminate caller code that ignores cancellation or blocks the JavaScript event loop.
 
+## Experimental unkernel backend
+
+Use [unkernel](https://github.com/pithings/unkernel) to run an arm64 Linux guest without Docker or a browser.
+Install the optional SDK in the test project:
+
+```sh
+npm install --save-dev unkernel@0.3.0-261202-b033dc7
+```
+
+```ts
+import { withUnkernelEnvironment } from '@totto2727/caseyard/unkernel'
+import { expect, test } from 'vitest'
+
+test('greeting without Docker', async ({ signal }) => {
+  await withUnkernelEnvironment(
+    async (environment) => {
+      const result = await environment.run({ args: ['printf', '%s\n', 'hello'] })
+      expect(result).toEqual({ exitCode: 0, stdout: 'hello\n', stderr: '' })
+    },
+    { signal },
+  )
+})
+```
+
+Each scope gets a fresh worker and a disposable filesystem. Commands run as root inside the guest.
+The default guest uses bundled BusyBox. To use an unkernel-compatible local distro image, pass `{ distro: '/path/to/alpine.erofs' }` as the second argument.
+Caseyard does not fetch images, mount host files, or connect the guest to the host network.
+This backend does not accept Docker or OCI images, and it does not provide a hardened sandbox for untrusted programs.
+To test your own static Linux arm64 executable, copy it with `writeFile` and set its executable bit with `run({ args: ['chmod', '+x', path] })`.
+
+Use the same `Environment` methods and assertions as with Docker. For snapshots and terminals, install the Linux **arm64** driver, regardless of the host architecture.
+The guest needs `tar` for file transfers. The SDK buffers up to 64 MiB per output stream, including the tar archive for file reads.
+The scope has a 60-second execution budget and a fresh 30-second cleanup budget. A signal that terminates a guest command without an exit code produces `ExecutionError`.
+
+Docker remains the backend for existing tests and OCI images. [tabc v1.2.0](https://github.com/fzakaria/tabc/tree/v1.2.0) can boot OCI images without Docker, but its standalone Docker-compatible API lacks image import and container file archive endpoints. It cannot replace the Docker endpoint used by Caseyard.
+
 ## Values and operations
 
 See the [shared values](../README.md#shared-values) for command validation and output rules.

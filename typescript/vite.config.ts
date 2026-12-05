@@ -7,10 +7,11 @@ export default defineConfig({
       { test: { name: 'native', include: ['test/native.test.ts'] } },
       { test: { name: 'package', include: ['test/package.test.mjs'] } },
       { test: { name: 'docker', include: ['test/docker.test.ts'], testTimeout: 125_000 } },
+      { test: { name: 'unkernel', include: ['test/unkernel.test.ts'], testTimeout: 95_000 } },
     ],
   },
   pack: {
-    entry: ['src/index.ts'],
+    entry: ['src/index.ts', 'src/unkernel.ts'],
     format: ['esm'],
     platform: 'node',
     dts: true,
@@ -25,6 +26,11 @@ export default defineConfig({
       check: { command: 'vp check', dependsOn: ['build'], cache: true },
       ci: { command: '', dependsOn: ['check', 'test'] },
       e2e: { command: 'vp test run --project docker', cache: false },
+      'e2e:unkernel': {
+        command: 'vp test run --project unkernel',
+        dependsOn: ['build', '@totto2727/caseyard-go#build:driver'],
+        cache: false,
+      },
       // Generate the shared public declarations before fixers start writing sources.
       fix: { command: 'vp check --fix', dependsOn: ['build'], cache: true },
       test: { command: '', dependsOn: ['test:vitest', 'test:vitest-package'] },

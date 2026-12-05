@@ -17,6 +17,10 @@
     ".": {
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
+    },
+    "./unkernel": {
+      "types": "./dist/unkernel.d.mts",
+      "import": "./dist/unkernel.mjs"
     }
   },
   "publishConfig": {
@@ -33,8 +37,17 @@
     "@types/node": "^24.19.1",
     "@types/tar-stream": "^3.1.5",
     "typescript": "^7.0.2",
+    "unkernel": "0.3.0-261202-b033dc7",
     "vite-plus": "catalog:",
     "vitest": "^5.0.3"
+  },
+  "peerDependencies": {
+    "unkernel": "0.3.0-261202-b033dc7"
+  },
+  "peerDependenciesMeta": {
+    "unkernel": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=24"
