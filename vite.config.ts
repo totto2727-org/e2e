@@ -4,6 +4,7 @@ import { defineConfig } from 'vite-plus'
 
 const ignorePatterns = await generateIgnorePatterns(new URL('.', import.meta.url))
 
+// oxlint-disable-next-line import/no-default-export -- Vite+ loads configuration from the default export.
 export default defineConfig({
   fmt: {
     arrowParens: 'always',
@@ -29,7 +30,11 @@ export default defineConfig({
         dependsOn: ['check:vp', 'check:nixfmt'],
       },
       'check:nixfmt': { cache: true, command: 'nixfmt --check flake.nix' },
-      'check:vp': { cache: true, command: 'vp check', dependsOn: ['@totto2727/caseyard#build'] },
+      'check:vp': {
+        cache: true,
+        command: 'vp check',
+        dependsOn: ['@totto2727/caseyard#build'],
+      },
       ci: { command: '', dependsOn: ['check'] },
       e2e: {
         cache: false,

@@ -11,7 +11,11 @@ const mocks = vi.hoisted(() => {
     getId: () => 'case-container',
     stop: vi.fn<testcontainers.StartedTestContainer['stop']>(),
   }
-  return { container, start: vi.fn<() => Promise<typeof container>>().mockResolvedValue(container) }
+  return {
+    container,
+    withLabels: vi.fn<testcontainers.GenericContainer['withLabels']>().mockReturnThis(),
+    start: vi.fn<() => Promise<typeof container>>().mockResolvedValue(container),
+  }
 })
 
 // Substitute only the external Testcontainers boundary, not Docker's wire protocol.
@@ -21,7 +25,7 @@ vi.mock('testcontainers', async (importOriginal) => {
     ...actual,
     GenericContainer: class MockContainer {
       public start = mocks.start
-      public withLabels = vi.fn<testcontainers.GenericContainer['withLabels']>().mockReturnThis()
+      public withLabels = mocks.withLabels
       public withPullPolicy = vi.fn<testcontainers.GenericContainer['withPullPolicy']>().mockReturnThis()
       public withStartupTimeout = vi.fn<testcontainers.GenericContainer['withStartupTimeout']>().mockReturnThis()
     },
@@ -39,8 +43,11 @@ export const failedAction = async (reason: unknown): Promise<never> => {
   throw reason
 }
 
+export { TestFailure } from './test-failure.ts'
+
 export const empty = { exitCode: 0, stderr: '', stdout: '' }
 beforeEach(() => {
+  mocks.withLabels.mockClear()
   mocks.start.mockReset().mockResolvedValue(mocks.container)
   mocks.container.exec.mockReset().mockResolvedValue({ ...empty, output: '' })
   mocks.container.copyContentToContainer.mockReset().mockResolvedValue()

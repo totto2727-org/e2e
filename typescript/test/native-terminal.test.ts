@@ -1,14 +1,16 @@
 import { withEnvironment, withTerminal } from '@totto2727/caseyard'
 import type { TerminalSession } from '@totto2727/caseyard'
+import { Predicate } from 'effect'
 import type * as testcontainers from 'testcontainers'
 import { assert, describe, expect, test, vi } from 'vitest'
 
 import {
-  getBackend,
+  TestFailure,
   driverResult,
   driverScoped,
   empty,
   failedAction,
+  getBackend,
   installMock,
   noop,
   scoped,
@@ -34,7 +36,13 @@ const terminalBackend = (value: unknown = terminalObservation): void => {
       return driverResult({ path: '/tmp/caseyard-pty-test/socket' })
     }
     const request: unknown = JSON.parse(args[2] ?? '{}')
-    if (typeof request === 'object' && request !== null && 'operation' in request && request.operation === 'close') {
+    if (
+      Predicate.isObjectKeyword(request) &&
+      !Predicate.isFunction(request) &&
+      'operation' in request &&
+      request.operation === 'close'
+    ) {
+      // oxlint-disable-next-line unicorn/no-null -- A successful close emits a reply with an explicit JSON null value.
       return driverResult(null)
     }
     return driverResult(value)
@@ -70,6 +78,7 @@ describe('scoped terminals', () => {
     const releaseClose = async (): Promise<void> => {
       await closing.promise
       controller.abort(reason)
+      // oxlint-disable-next-line unicorn/no-null -- A successful close emits a reply with an explicit JSON null value.
       closed.resolve(driverResult(null))
     }
     await Promise.all([expect(execution).rejects.toBe(reason), releaseClose()])
@@ -115,7 +124,7 @@ describe('terminal request cancellation', () => {
     expect.hasAssertions()
     terminalBackend()
     const controller = new AbortController()
-    const reason = new Error('cancel terminal')
+    const reason = new DOMException('cancel terminal', 'AbortError')
     const handle: { session?: TerminalSession } = {}
     await expect(
       withEnvironment(
@@ -187,6 +196,7 @@ describe('terminal process I/O', () => {
       [
         '/tmp/caseyard-driver-test/driver',
         'start',
+        // oxlint-disable-next-line unicorn/no-null -- The start request uses JSON null for terminal input and a byte array for piped input.
         JSON.stringify({ argv: ['tool', ''], columns: 120, input: null, rows: 40, timeout: 50 }),
       ],
       { env: { A: 'b=c' }, workingDir: '/workspace' },
@@ -203,7 +213,7 @@ describe('terminal process I/O', () => {
 })
 
 describe('terminal callback failures', () => {
-  test.each([new Error('callback failure'), undefined])(
+  test.each([new TestFailure({ message: 'callback failure' }), undefined])(
     'closes after arbitrary callback rejection %j',
     async (cause) => {
       expect.hasAssertions()
@@ -220,13 +230,14 @@ describe('terminal callback failures', () => {
 
   test('retains callback and close failures together', async () => {
     expect.hasAssertions()
-    const cause = new Error('callback failure')
+    const cause = new TestFailure({ message: 'callback failure' })
     await driverScoped(async (env) => {
       backend.container.exec.mockResolvedValueOnce(driverResult({ path: '/tmp/caseyard-pty-test/socket' }))
       backend.container.exec.mockResolvedValueOnce({
         ...empty,
         exitCode: 1,
         output: '',
+        // oxlint-disable-next-line unicorn/no-null -- The Go driver serializes the observation field as JSON null when an error has no terminal observation.
         stdout: JSON.stringify({ error: 'close failed', observation: null, ok: false }),
       })
       await expect(withTerminal(env, { args: ['tool'] }, {}, async () => failedAction(cause))).rejects.toMatchObject({

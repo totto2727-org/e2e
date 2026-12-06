@@ -1,3 +1,5 @@
+import { Cause, Predicate } from 'effect'
+
 import { invokeDriver, DriverError, driverRecord as record, driverBytes as bytes } from './driver.ts'
 import type { DriverInvocation } from './driver.ts'
 import { minimumApplicationExitCode, parseEnvironmentEntry, validateCommand } from './environment.ts'
@@ -19,27 +21,28 @@ export type TerminalStatus =
   | Readonly<{ kind: 'exited'; code: number }>
   | Readonly<{ kind: 'signaled'; signal: number }>
 
-export interface TerminalOutput {
-  readonly stdout: Buffer
-  readonly terminal: Buffer
-}
+export type TerminalOutput = Readonly<{
+  stdout: Buffer
+  terminal: Buffer
+}>
 
-export interface TerminalObservation extends TerminalOutput {
-  readonly unreadInput: Buffer
-  readonly status: TerminalStatus
-  readonly termiosRestored: boolean
-  readonly initialTermios: Readonly<(number | Readonly<number[]>)[]>
-  readonly currentTermios: Readonly<(number | Readonly<number[]>)[]>
-}
+export type TerminalObservation = TerminalOutput &
+  Readonly<{
+    unreadInput: Buffer
+    status: TerminalStatus
+    termiosRestored: boolean
+    initialTermios: Readonly<(number | Readonly<number[]>)[]>
+    currentTermios: Readonly<(number | Readonly<number[]>)[]>
+  }>
 
-export interface TerminalOptions {
-  readonly rows?: number
-  readonly columns?: number
+export type TerminalOptions = Readonly<{
+  rows?: number
+  columns?: number
   /** Finite pipe input plus EOF. Omit to attach stdin to the terminal. */
-  readonly input?: Uint8Array
+  input?: Uint8Array
   /** Seconds, positive and at most 60. Defaults to 50. */
-  readonly timeout?: number
-}
+  timeout?: number
+}>
 
 export interface TerminalSession {
   observe: () => Promise<TerminalObservation>
@@ -52,6 +55,7 @@ export interface TerminalSession {
 
 // oxlint-disable-next-line rules/require-tagged-error -- The public terminal error accepts a message and optional observation as positional arguments.
 export class TerminalError extends Error {
+  // oxlint-disable-next-line rules/no-readonly -- Preserve the public readonly error observation field.
   public readonly observation: TerminalOutput | TerminalObservation | undefined
 
   public constructor(message: string, observation?: TerminalOutput | TerminalObservation) {
@@ -67,13 +71,13 @@ const termios = (value: unknown): TerminalObservation['initialTermios'] => {
   }
   return Object.freeze(
     value.map((item: unknown) => {
-      if (typeof item === 'number' && Number.isInteger(item)) {
+      if (Predicate.isNumber(item) && Number.isInteger(item)) {
         return item
       }
       if (Array.isArray(item)) {
         return Object.freeze(
           item.map((part: unknown) => {
-            if (typeof part !== 'number' || !Number.isInteger(part)) {
+            if (!Predicate.isNumber(part) || !Number.isInteger(part)) {
               throw new TerminalError('Invalid terminal settings')
             }
             return part
@@ -92,7 +96,7 @@ const terminalStatus = (status: Record<string, unknown>): TerminalStatus => {
   if (
     status['kind'] === 'exited' &&
     !('signal' in status) &&
-    typeof status['code'] === 'number' &&
+    Predicate.isNumber(status['code']) &&
     Number.isInteger(status['code']) &&
     status['code'] >= minimumApplicationExitCode
   ) {
@@ -101,7 +105,7 @@ const terminalStatus = (status: Record<string, unknown>): TerminalStatus => {
   if (
     status['kind'] === 'signaled' &&
     !('code' in status) &&
-    typeof status['signal'] === 'number' &&
+    Predicate.isNumber(status['signal']) &&
     Number.isInteger(status['signal']) &&
     status['signal'] >= firstSignalNumber
   ) {
@@ -113,7 +117,7 @@ const terminalStatus = (status: Record<string, unknown>): TerminalStatus => {
 const observation = (value: unknown): TerminalObservation => {
   const data = record(value)
   const state = terminalStatus(record(data['status']))
-  if (typeof data['termiosRestored'] !== 'boolean') {
+  if (!Predicate.isBoolean(data['termiosRestored'])) {
     throw new TerminalError('Invalid terminal restoration flag')
   }
   return Object.freeze({
@@ -128,8 +132,7 @@ const observation = (value: unknown): TerminalObservation => {
 }
 
 const terminalErrorFromDriver = (failure: DriverError): TerminalError => {
-  const raw =
-    failure.observation === null || failure.observation === undefined ? undefined : record(failure.observation)
+  const raw = Predicate.isNullish(failure.observation) ? undefined : record(failure.observation)
   const captured =
     raw && ('status' in raw ? observation(raw) : { stdout: bytes(raw['stdout']), terminal: bytes(raw['terminal']) })
   return new TerminalError(failure.message, captured)
@@ -154,7 +157,7 @@ const openTerminal = async (environment: Environment, command: Command, request:
   const started = record(await invoke(environment, 'start', { command, request }))
   const { path } = started
   if (
-    typeof path !== 'string' ||
+    !Predicate.isString(path) ||
     !path.startsWith('/tmp/caseyard-pty-') ||
     !path.endsWith('/socket') ||
     path.includes('\0')
@@ -167,14 +170,15 @@ const openTerminal = async (environment: Environment, command: Command, request:
 const closeTerminal = async (environment: Environment, path: string): Promise<void> => {
   const cleanup = new AbortController()
   const timer = setTimeout(() => {
-    cleanup.abort(new Error('Terminal cleanup deadline exceeded'))
+    cleanup.abort(new Cause.TimeoutError('Terminal cleanup deadline exceeded'))
   }, cleanupTimeoutMs)
   try {
     const result = await invoke(environment, 'request', {
       request: { operation: 'close', path },
       cleanupSignal: cleanup.signal,
     })
-    if (result !== null) {
+    // oxlint-disable-next-line rules/prefer-is-nullish -- Only an explicit JSON null acknowledges a successful driver close.
+    if (Predicate.isNotNull(result)) {
       throw new TerminalError('Invalid terminal close response')
     }
   } finally {
@@ -220,14 +224,17 @@ const prepareTerminal = (
   const columns = options.columns ?? defaultColumns
   geometry(rows, columns)
   const timeout = duration(options.timeout ?? defaultTimeoutSeconds)
-  const pipeInput = options.input !== undefined
-  if (options.input !== undefined && !(options.input instanceof Uint8Array)) {
+  // oxlint-disable-next-line rules/prefer-is-nullish -- Null is malformed public input. Only an omitted option requests interactive input.
+  if (Predicate.isNotUndefined(options.input) && !(options.input instanceof Uint8Array)) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public terminal API rejects invalid input with TypeError before sending bytes.
     throw new TypeError('Terminal input must be bytes')
   }
+  const pipeInput = Predicate.isNotNullish(options.input)
   const request = {
     argv: command.args,
     columns,
-    input: options.input === undefined ? null : [...options.input],
+    // oxlint-disable-next-line unicorn/no-null -- The driver wire protocol encodes interactive input as JSON null and finite pipe input as an array.
+    input: pipeInput ? [...options.input] : null,
     rows,
     timeout,
   }
@@ -264,6 +271,7 @@ const runWithTerminal = async <T>(
  * @param {(terminal: TerminalSession) => Promise<T>} action Callback that uses the session.
  * @returns {Promise<T>} Callback result after terminal cleanup.
  */
+// oxlint-disable-next-line eslint/max-params -- Keep the published positional API for the environment, command, options, and lifetime callback.
 export const withTerminal = async <T>(
   environment: Environment,
   command: Command,

@@ -8,12 +8,14 @@ const cache = {
     'PKG_CONFIG_PATH',
     'SDKROOT',
     'MACOSX_DEPLOYMENT_TARGET',
+    // oxlint-disable-next-line node/no-process-env -- Hash every target-specific Nix wrapper variable that Cargo inherits when compiling.
     ...Object.keys(process.env).filter((name) => /^NIX_(?:CC|BINTOOLS)_WRAPPER_TARGET_HOST_/u.test(name)),
   ],
   input: [{ auto: true }, '!target/**'],
   output: ['target/**'],
 }
 
+// oxlint-disable-next-line import/no-default-export -- Vite+ loads configuration from the default export.
 export default defineConfig({
   run: {
     // Keep tasks ordered by dependencies where they share mutable build state.

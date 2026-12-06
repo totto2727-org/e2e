@@ -1,13 +1,18 @@
-import { randomUUID } from 'node:crypto'
-
+import { Effect, Predicate } from 'effect'
+import { SecureRandom } from 'effect/crypto'
 import { GenericContainer, PullPolicy, log } from 'testcontainers'
 import type { StartedTestContainer } from 'testcontainers'
 
 import { untilCancelled } from './cancellation.ts'
+import { EnvironmentCompletedError } from './environment-completed-error.ts'
 import { DockerEnvironment } from './environment.ts'
 import type { Environment } from './environment.ts'
 import { dockerFailure, scopeResult } from './errors.ts'
 import type { ScopeOutcome } from './errors.ts'
+
+const randomOwner = SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
+  Effect.provide(SecureRandom.layerWebCrypto),
+)
 
 const cleanupTimeoutMs = 30_000
 const startupTimeoutMs = 60_000
@@ -38,7 +43,7 @@ const budget = (milliseconds: number, parent?: AbortSignal): { signal: AbortSign
     close() {
       clearTimeout(timer)
       parent?.removeEventListener('abort', cancel)
-      controller.abort(new Error('Environment completed'))
+      controller.abort(new EnvironmentCompletedError({ message: 'Environment completed' }))
     },
     signal: controller.signal,
   }
@@ -59,7 +64,8 @@ const stop = async (container: StartedTestContainer): Promise<void> => {
 const start = async (image: string): Promise<StartedTestContainer> => {
   try {
     return await new GenericContainer(image)
-      .withLabels({ 'org.totto2727.e2e.owner': randomUUID() })
+      // oxlint-disable-next-line rules/no-effect-runtime-run -- Testcontainers requires the fresh ownership label synchronously before starting this scope.
+      .withLabels({ 'org.totto2727.e2e.owner': Effect.runSync(randomOwner) })
       .withPullPolicy(PullPolicy.neverPull())
       .withStartupTimeout(startupTimeoutMs)
       .start()
@@ -93,7 +99,8 @@ const runInContainer = async <T>(
 ): Promise<void> => {
   const { image, signal } = execution
   signal.throwIfAborted()
-  if (typeof image !== 'string' || !image || image.includes('\0')) {
+  if (!Predicate.isString(image) || !image || image.includes('\0')) {
+    // oxlint-disable-next-line rules/require-tagged-error -- withEnvironment rejects malformed image names with native TypeError before contacting Docker.
     throw new TypeError('Image must be a nonempty NUL-free string')
   }
   scope.starting = start(image)

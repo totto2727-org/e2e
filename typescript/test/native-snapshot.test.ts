@@ -183,6 +183,7 @@ describe('invalid snapshot requests', () => {
         exitCode: 1,
         output: '',
         stderr: '',
+        // oxlint-disable-next-line unicorn/no-null -- The Go driver serializes the observation field as JSON null when an error has no terminal observation.
         stdout: JSON.stringify({ error: stderr, observation: null, ok: false }),
       })
       await driverScoped(async (env) => {
@@ -208,6 +209,7 @@ describe('invalid snapshot requests', () => {
       ...empty,
       exitCode: 1,
       output: '',
+      // oxlint-disable-next-line unicorn/no-null -- The Go driver serializes the observation field as JSON null when an error has no terminal observation.
       stdout: JSON.stringify({ error: 'file read denied', observation: null, ok: false }),
     })
     await driverScoped(async (env) => {

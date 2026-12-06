@@ -1,3 +1,6 @@
+import { Predicate } from 'effect'
+
+import { DriverProtocolError } from './driver-protocol-error.ts'
 import { invokeDriver, driverRecord, driverBytes } from './driver.ts'
 import type { Environment } from './environment.ts'
 
@@ -7,15 +10,15 @@ export type FileState =
   | Readonly<{ kind: 'directory' }>
   | Readonly<{ kind: 'symlink'; target: Buffer }>
 
-export interface SnapshotEntry {
-  readonly path: string
-  readonly state: FileState
-}
+export type SnapshotEntry = Readonly<{
+  path: string
+  state: FileState
+}>
 
 /** Plain captured state. File and link-target buffers are detached on every read. */
-export interface FilesystemSnapshot {
-  readonly entries: Readonly<SnapshotEntry[]>
-}
+export type FilesystemSnapshot = Readonly<{
+  entries: Readonly<SnapshotEntry[]>
+}>
 
 const copyState = (state: FileState): FileState => {
   if (state.kind === 'symlink') {
@@ -33,7 +36,7 @@ const snapshot = (entries: FilesystemSnapshot['entries']): FilesystemSnapshot =>
 
 const checkEmptyPayload = (unexpectedLength: number, message: string): void => {
   if (unexpectedLength) {
-    throw new Error(message)
+    throw new DriverProtocolError({ message })
   }
 }
 
@@ -55,7 +58,7 @@ const decodeSnapshotState = (state: Record<string, unknown>): FileState => {
       return { kind: 'symlink', target }
     }
     default: {
-      throw new Error('Unsupported snapshot state')
+      throw new DriverProtocolError({ message: 'Unsupported snapshot state' })
     }
   }
 }
@@ -66,7 +69,8 @@ export const captureSnapshot = async (
 ): Promise<FilesystemSnapshot> => {
   const ordered = [...new Set(paths)].toSorted()
   ordered.forEach((path) => {
-    if (typeof path !== 'string' || !path || path.includes('\0')) {
+    if (!Predicate.isString(path) || !path || path.includes('\0')) {
+      // oxlint-disable-next-line rules/require-tagged-error -- The public snapshot API rejects invalid paths with TypeError before invoking the driver.
       throw new TypeError('Snapshot paths must be nonempty NUL-free strings')
     }
   })
@@ -75,12 +79,12 @@ export const captureSnapshot = async (
   }
   const states = await invokeDriver(environment, 'snapshot', { request: { paths: ordered } })
   if (!Array.isArray(states) || states.length !== ordered.length) {
-    throw new Error('Invalid snapshot classification response')
+    throw new DriverProtocolError({ message: 'Invalid snapshot classification response' })
   }
   const entries = ordered.map((path, index): SnapshotEntry => {
     const state = driverRecord(states[index])
     if (state['path'] !== path) {
-      throw new Error('Invalid snapshot path')
+      throw new DriverProtocolError({ message: 'Invalid snapshot path' })
     }
     return { path, state: decodeSnapshotState(state) }
   })

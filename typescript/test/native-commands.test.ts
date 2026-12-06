@@ -3,7 +3,7 @@ import type { Command } from '@totto2727/caseyard'
 import * as testcontainers from 'testcontainers'
 import { describe, expect, test, vi } from 'vitest'
 
-import { getBackend, empty, failedAction, noop, scoped } from './native-backend.ts'
+import { TestFailure, empty, failedAction, getBackend, noop, scoped } from './native-backend.ts'
 
 const backend = getBackend()
 
@@ -68,7 +68,7 @@ describe('command results', () => {
 
   test('infrastructure diagnostics never become child stderr or an application exit', async () => {
     expect.hasAssertions()
-    const cause = Object.assign(new Error('daemon failed'), { statusCode: 500 })
+    const cause = new TestFailure({ message: 'daemon failed', statusCode: 500 })
     backend.container.exec.mockRejectedValue(cause)
     await scoped(async (env) => {
       await expect(env.run({ args: ['tool'] })).rejects.toMatchObject({
@@ -98,6 +98,15 @@ describe('command results', () => {
 })
 
 describe('scope lifecycle', () => {
+  test('assigns a fresh UUIDv4 ownership label to every container scope', async () => {
+    const calls = [scoped(noop), scoped(noop)]
+    const owners = backend.withLabels.mock.calls.map(([labels]) => labels['org.totto2727.e2e.owner'])
+    await Promise.all(calls)
+    const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+    expect(owners).toStrictEqual([expect.stringMatching(uuidV4), expect.stringMatching(uuidV4)])
+    expect(new Set(owners).size).toBe(2)
+  })
+
   test('returns arbitrary callback results after cleanup and closes its signal', async () => {
     const value = { value: 42 }
     const callback: { signal?: AbortSignal } = {}
@@ -113,7 +122,7 @@ describe('scope lifecycle', () => {
     expect(backend.container.stop).toHaveBeenCalledWith({ remove: true, removeVolumes: true, timeout: 0 })
   })
 
-  test.each([new Error('assertion failure'), 'arbitrary failure', undefined])(
+  test.each([new TestFailure({ message: 'assertion failure' }), 'arbitrary failure', undefined])(
     'preserves callback rejection identity: %j',
     async (failure) => {
       await expect(withEnvironment('local', async () => failedAction(failure))).rejects.toBe(failure)
@@ -122,8 +131,8 @@ describe('scope lifecycle', () => {
   )
 
   test('retains callback and cleanup failures together', async () => {
-    const failure = new Error('callback failed')
-    const cleanup = new Error('cleanup failed')
+    const failure = new TestFailure({ message: 'callback failed' })
+    const cleanup = new TestFailure({ message: 'cleanup failed' })
     backend.container.stop.mockRejectedValue(cleanup)
     await expect(withEnvironment('local', async () => failedAction(failure))).rejects.toMatchObject({
       errors: [failure, expect.objectContaining({ cause: cleanup, name: 'DockerError' })],
@@ -132,7 +141,7 @@ describe('scope lifecycle', () => {
   })
 
   test('reports cleanup failure alone', async () => {
-    const cause = new Error('cleanup failed')
+    const cause = new TestFailure({ message: 'cleanup failed' })
     backend.container.stop.mockRejectedValue(cause)
     await expect(scoped(noop)).rejects.toMatchObject({ cause, name: 'DockerError' })
   })
@@ -151,7 +160,7 @@ describe('environment startup', () => {
   })
 
   test('startup failures retain their cause without invoking the callback', async () => {
-    const cause = new Error('missing local image')
+    const cause = new TestFailure({ message: 'missing local image' })
     backend.start.mockRejectedValue(cause)
     const action = vi.fn<typeof noop>(noop)
     await expect(withEnvironment('missing', action)).rejects.toMatchObject({ cause, name: 'DockerError' })
@@ -163,7 +172,7 @@ describe('environment cancellation', () => {
   test('cancellation reaches callback code and cleanup remains independent', async () => {
     expect.hasAssertions()
     const controller = new AbortController()
-    const reason = new Error('cancelled by test')
+    const reason = new DOMException('cancelled by test', 'AbortError')
     await expect(
       withEnvironment(
         'local',
@@ -222,7 +231,7 @@ describe('environment startup deadlines', () => {
     vi.useFakeTimers()
     const starting = Promise.withResolvers<typeof backend.container>()
     backend.start.mockReturnValue(starting.promise)
-    backend.container.stop.mockRejectedValue(new Error('late cleanup failed'))
+    backend.container.stop.mockRejectedValue(new TestFailure({ message: 'late cleanup failed' }))
     const diagnostic = vi.spyOn(testcontainers.log, 'error').mockImplementation(() => {
       // Capture the diagnostic without emitting it.
     })

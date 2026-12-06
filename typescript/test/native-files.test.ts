@@ -1,11 +1,13 @@
+// oxlint-disable-next-line rules/no-node-imports -- The archive test observes the native stream's resume event during piping.
 import { once } from 'node:events'
+// oxlint-disable-next-line rules/no-node-imports -- Testcontainers and tar-stream exchange native Node streams.
 import { PassThrough, Readable } from 'node:stream'
 
 import { DockerError, withEnvironment } from '@totto2727/caseyard'
 import tar from 'tar-stream'
 import { describe, expect, test } from 'vitest'
 
-import { getBackend, empty, scoped } from './native-backend.ts'
+import { TestFailure, empty, getBackend, scoped } from './native-backend.ts'
 
 const backend = getBackend()
 
@@ -74,7 +76,7 @@ describe('archive validation and transfer failures', () => {
 
   test('archive transfer errors retain their original cause', async () => {
     expect.hasAssertions()
-    const cause = new Error('archive transfer failed')
+    const cause = new TestFailure({ message: 'archive transfer failed' })
     backend.container.copyArchiveFromContainer.mockRejectedValue(cause)
     await scoped(async (env) => {
       await expect(env.readFile('/file')).rejects.toMatchObject({ cause, name: 'DockerError' })
@@ -83,7 +85,7 @@ describe('archive validation and transfer failures', () => {
 
   test('write transfer errors retain their original cause', async () => {
     expect.hasAssertions()
-    const cause = new Error('copy failed')
+    const cause = new TestFailure({ message: 'copy failed' })
     backend.container.copyContentToContainer.mockRejectedValue(cause)
     await scoped(async (env) => {
       await expect(env.writeFile('/file', Buffer.alloc(0))).rejects.toMatchObject({ cause, name: 'DockerError' })
@@ -216,7 +218,7 @@ describe('symbolic link reads', () => {
 
   test.each(['pathKind', 'readSymlink'] as const)('%s preserves infrastructure errors', async (method) => {
     expect.hasAssertions()
-    const cause = new Error('daemon failed')
+    const cause = new TestFailure({ message: 'daemon failed' })
     backend.container.exec.mockRejectedValue(cause)
     await scoped(async (env) => {
       await expect(env[method]('/path')).rejects.toMatchObject({ cause: { cause }, name: 'ExecutionError' })

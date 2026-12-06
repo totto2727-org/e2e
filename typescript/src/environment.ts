@@ -1,6 +1,9 @@
+// oxlint-disable-next-line rules/no-node-imports -- Container file paths always use POSIX dirname, including on Windows hosts.
 import nodePath from 'node:path'
+// oxlint-disable-next-line rules/no-node-imports -- The abortable pipeline connects Testcontainers' archive stream to tar-stream and forwards native stream errors.
 import { pipeline } from 'node:stream/promises'
 
+import { Cause, Predicate, String } from 'effect'
 import tar from 'tar-stream'
 import type { StartedTestContainer } from 'testcontainers'
 
@@ -30,25 +33,29 @@ export interface PartialResult {
 }
 
 const text = (value: unknown, description: string): void => {
-  if (typeof value !== 'string' || value.includes('\0')) {
+  if (!Predicate.isString(value) || value.includes('\0')) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public command and file APIs reject invalid strings with TypeError.
     throw new TypeError(`${description} must be a NUL-free string`)
   }
 }
 const pathValue = (path: string): void => {
   text(path, 'Path')
   if (!path) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public file methods reject empty paths with TypeError before invoking Docker.
     throw new TypeError('Path must not be empty')
   }
 }
 export const validateCommand = (command: Command): void => {
   const args: Readonly<unknown[]> = command.args
-  if (!Array.isArray(args) || typeof args[0] !== 'string' || !args[0]) {
+  if (!Array.isArray(args) || !Predicate.isString(args[0]) || !args[0]) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public command API rejects invalid argv with TypeError before invoking Docker.
     throw new TypeError('Command requires a nonempty executable')
   }
   Iterator.from(args).forEach((arg) => {
     text(arg, 'Argument')
   })
-  if (command.workingDir !== undefined) {
+  // oxlint-disable-next-line rules/prefer-is-nullish -- JavaScript callers may omit workingDir, but an explicit null must fail string validation.
+  if (Predicate.isNotUndefined(command.workingDir)) {
     text(command.workingDir, 'Working directory')
   }
   Iterator.from(command.env ?? []).forEach((entry) => {
@@ -59,25 +66,26 @@ export const validateCommand = (command: Command): void => {
 export const parseEnvironmentEntry = (entry: string): [string, string] => {
   const [name = '', ...values] = entry.split('=')
   if (!name || !values.length) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public command API rejects malformed environment entries with TypeError.
     throw new TypeError('Environment entries must use NAME=value')
   }
   return [name, values.join('=')]
 }
 
-export interface Environment {
-  readonly signal: AbortSignal
+export type Environment = Readonly<{
+  signal: AbortSignal
   run: (command: Command) => Promise<Result>
   writeFile: (path: string, bytes: Uint8Array) => Promise<void>
   readFile: (path: string) => Promise<Buffer>
   pathKind: (path: string) => Promise<PathKind>
   readSymlink: (path: string) => Promise<string>
   snapshot: (paths: Readonly<string[]>) => Promise<FilesystemSnapshot>
-}
+}>
 
 const closeLateArchive = async (copying: Promise<NodeJS.ReadableStream>): Promise<void> => {
   try {
     const stream = await copying
-    if ('destroy' in stream && typeof stream.destroy === 'function') {
+    if ('destroy' in stream && Predicate.isFunction(stream.destroy)) {
       // oxlint-disable-next-line typescript/no-unsafe-call -- The stream's optional destroy method has no public type.
       stream.destroy()
     }
@@ -126,7 +134,7 @@ const readArchiveFile = async (archive: NodeJS.ReadableStream, signal: AbortSign
   try {
     await pipeline(archive, extract, { signal })
     const [file] = observation.files
-    if (observation.invalid || observation.files.length !== expectedArchiveFileCount || file === undefined) {
+    if (observation.invalid || observation.files.length !== expectedArchiveFileCount || Predicate.isNullish(file)) {
       throw new DockerError('Expected one regular file in Docker archive')
     }
     return file
@@ -137,8 +145,8 @@ const readArchiveFile = async (archive: NodeJS.ReadableStream, signal: AbortSign
 }
 
 export class DockerEnvironment implements Environment {
-  private readonly container: StartedTestContainer
-  public readonly signal: AbortSignal
+  private container: StartedTestContainer
+  public signal: AbortSignal
 
   public constructor(container: StartedTestContainer, signal: AbortSignal) {
     this.container = container
@@ -165,7 +173,7 @@ export class DockerEnvironment implements Environment {
       signal.throwIfAborted()
       const result = await untilCancelled(
         this.container.exec([...command.args], {
-          ...(command.workingDir === undefined ? {} : { workingDir: command.workingDir }),
+          ...(Predicate.isNullish(command.workingDir) ? {} : { workingDir: command.workingDir }),
           env,
         }),
         signal,
@@ -192,7 +200,7 @@ export class DockerEnvironment implements Environment {
     pathValue(filePath)
     this.signal.throwIfAborted()
     if (!(await this.probe('-d', nodePath.posix.dirname(filePath)))) {
-      throw new Error(`Parent directory does not exist: ${filePath}`)
+      throw new Cause.NoSuchElementError(`Parent directory does not exist: ${filePath}`)
     }
     try {
       await untilCancelled(
@@ -249,7 +257,11 @@ export class DockerEnvironment implements Environment {
   public async readSymlink(path: string): Promise<string> {
     pathValue(path)
     const result = await this.run({ args: ['readlink', '--', path] })
-    if (result.exitCode !== successfulExitCode || result.stderr !== '' || !result.stdout.endsWith(readlinkTerminator)) {
+    if (
+      result.exitCode !== successfulExitCode ||
+      String.isNonEmpty(result.stderr) ||
+      !result.stdout.endsWith(readlinkTerminator)
+    ) {
       throw new DockerError(`Symbolic link read failed: ${JSON.stringify(result)}`)
     }
     return result.stdout.slice(readlinkTargetStart, -readlinkTerminator.length)
