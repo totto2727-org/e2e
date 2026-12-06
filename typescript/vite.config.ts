@@ -1,39 +1,49 @@
+import preset from '@totto2727/oxlint/preset/library'
 import { defineConfig } from 'vite-plus'
 
+// oxlint-disable-next-line import/no-default-export -- Vite+ loads configuration from the default export.
 export default defineConfig({
-  test: {
-    project: ['native'],
-    projects: [
-      { test: { name: 'native', include: ['test/native.test.ts'] } },
-      { test: { name: 'package', include: ['test/package.test.mjs'] } },
-      { test: { name: 'docker', include: ['test/docker.test.ts'], testTimeout: 125_000 } },
-    ],
+  lint: {
+    env: { node: true },
+    extends: [preset],
+    options: { typeAware: true, typeCheck: true },
   },
   pack: {
-    entry: ['src/index.ts'],
+    clean: true,
+    dts: true,
+    entry: { index: 'src/caseyard.ts' },
     format: ['esm'],
     platform: 'node',
-    dts: true,
-    clean: true,
   },
   run: {
     tasks: {
       build: {
-        command: 'vp pack',
         cache: true,
+        command: 'vp pack',
       },
-      check: { command: 'vp check', dependsOn: ['build'], cache: true },
+      check: { cache: true, command: 'vp check', dependsOn: ['build'] },
       ci: { command: '', dependsOn: ['check', 'test'] },
-      e2e: { command: 'vp test run --project docker', cache: false },
+      e2e: { cache: false, command: 'vp test run --project docker', dependsOn: ['build'] },
       // Generate the shared public declarations before fixers start writing sources.
-      fix: { command: 'vp check --fix', dependsOn: ['build'], cache: true },
+      fix: { cache: true, command: 'vp check --fix', dependsOn: ['build'] },
       test: { command: '', dependsOn: ['test:vitest', 'test:vitest-package'] },
-      'test:vitest': { command: 'vp test run --project native', cache: true },
+      'test:vitest': { cache: true, command: 'vp test run --project native' },
       'test:vitest-package': {
+        cache: true,
         command: 'vp test run --project package',
         dependsOn: ['build'],
-        cache: true,
       },
     },
+  },
+  test: {
+    project: ['native'],
+    projects: [
+      {
+        resolve: { alias: { '@totto2727/caseyard': `${import.meta.dirname}/src/caseyard.ts` } },
+        test: { include: ['test/native-*.test.ts'], name: 'native', setupFiles: ['test/native-backend.ts'] },
+      },
+      { test: { include: ['test/package.test.ts'], name: 'package' } },
+      { test: { include: ['test/docker*.test.ts'], name: 'docker', testTimeout: 125_000 } },
+    ],
   },
 })

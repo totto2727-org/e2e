@@ -1,223 +1,284 @@
-import { invokeDriver, DriverError, driverRecord as record, driverBytes as bytes } from './driver.js'
-import { validateCommand, type Command, type Environment } from './environment.js'
+import { Cause, Predicate } from 'effect'
+
+import { invokeDriver, DriverError, driverRecord as record, driverBytes as bytes } from './driver.ts'
+import type { DriverInvocation } from './driver.ts'
+import { minimumApplicationExitCode, parseEnvironmentEntry, validateCommand } from './environment.ts'
+import type { Command, Environment } from './environment.ts'
+import { scopeResult } from './errors.ts'
+import type { ScopeOutcome } from './errors.ts'
+import { createTerminalSession, duration, geometry } from './terminal-session.ts'
+
+const defaultRows = 40
+const defaultColumns = 120
+const defaultTimeoutSeconds = 50
+const firstSignalNumber = 1
+const cleanupTimeoutMs = 30_000
 
 export type TerminalChannel = 'stdout' | 'terminal'
 export type TerminalSignal = 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'SIGQUIT' | 'SIGKILL' | 'SIGUSR1' | 'SIGUSR2'
 export type TerminalStatus =
-  | { readonly kind: 'running' }
-  | { readonly kind: 'exited'; readonly code: number }
-  | { readonly kind: 'signaled'; readonly signal: number }
+  | Readonly<{ kind: 'running' }>
+  | Readonly<{ kind: 'exited'; code: number }>
+  | Readonly<{ kind: 'signaled'; signal: number }>
 
-export interface TerminalOutput {
-  readonly stdout: Buffer
-  readonly terminal: Buffer
-}
+export type TerminalOutput = Readonly<{
+  stdout: Buffer
+  terminal: Buffer
+}>
 
-export interface TerminalObservation extends TerminalOutput {
-  readonly unreadInput: Buffer
-  readonly status: TerminalStatus
-  readonly termiosRestored: boolean
-  readonly initialTermios: readonly (number | readonly number[])[]
-  readonly currentTermios: readonly (number | readonly number[])[]
-}
+export type TerminalObservation = TerminalOutput &
+  Readonly<{
+    unreadInput: Buffer
+    status: TerminalStatus
+    termiosRestored: boolean
+    initialTermios: Readonly<(number | Readonly<number[]>)[]>
+    currentTermios: Readonly<(number | Readonly<number[]>)[]>
+  }>
 
-export interface TerminalOptions {
-  readonly rows?: number
-  readonly columns?: number
+export type TerminalOptions = Readonly<{
+  rows?: number
+  columns?: number
   /** Finite pipe input plus EOF. Omit to attach stdin to the terminal. */
-  readonly input?: Uint8Array
+  input?: Uint8Array
   /** Seconds, positive and at most 60. Defaults to 50. */
-  readonly timeout?: number
-}
+  timeout?: number
+}>
 
 export interface TerminalSession {
-  observe(): Promise<TerminalObservation>
-  expect(channel: TerminalChannel, bytes: Uint8Array, timeout?: number): Promise<TerminalObservation>
-  send(bytes: Uint8Array): Promise<TerminalObservation>
-  resize(rows: number, columns: number): Promise<TerminalObservation>
-  signal(name: TerminalSignal): Promise<TerminalObservation>
-  wait(timeout?: number): Promise<TerminalObservation>
+  observe: () => Promise<TerminalObservation>
+  expect: (channel: TerminalChannel, bytes: Uint8Array, timeout?: number) => Promise<TerminalObservation>
+  send: (bytes: Uint8Array) => Promise<TerminalObservation>
+  resize: (rows: number, columns: number) => Promise<TerminalObservation>
+  signal: (name: TerminalSignal) => Promise<TerminalObservation>
+  wait: (timeout?: number) => Promise<TerminalObservation>
 }
 
+// oxlint-disable-next-line rules/require-tagged-error -- The public terminal error accepts a message and optional observation as positional arguments.
 export class TerminalError extends Error {
-  readonly observation: TerminalOutput | TerminalObservation | undefined
+  // oxlint-disable-next-line rules/no-readonly -- Preserve the public readonly error observation field.
+  public readonly observation: TerminalOutput | TerminalObservation | undefined
 
-  constructor(message: string, observation?: TerminalOutput | TerminalObservation) {
+  public constructor(message: string, observation?: TerminalOutput | TerminalObservation) {
     super(message)
     this.name = 'TerminalError'
     this.observation = observation
   }
 }
 
-function termios(value: unknown): readonly (number | readonly number[])[] {
-  if (!Array.isArray(value)) throw new TerminalError('Invalid terminal settings')
+const termios = (value: unknown): TerminalObservation['initialTermios'] => {
+  if (!Array.isArray(value)) {
+    throw new TerminalError('Invalid terminal settings')
+  }
   return Object.freeze(
     value.map((item: unknown) => {
-      if (typeof item === 'number' && Number.isInteger(item)) return item
-      if (Array.isArray(item) && item.every((part: unknown) => typeof part === 'number' && Number.isInteger(part)))
-        return Object.freeze([...item] as number[])
+      if (Predicate.isNumber(item) && Number.isInteger(item)) {
+        return item
+      }
+      if (Array.isArray(item)) {
+        return Object.freeze(
+          item.map((part: unknown) => {
+            if (!Predicate.isNumber(part) || !Number.isInteger(part)) {
+              throw new TerminalError('Invalid terminal settings')
+            }
+            return part
+          }),
+        )
+      }
       throw new TerminalError('Invalid terminal settings')
     }),
   )
 }
 
-function observation(value: unknown): TerminalObservation {
-  const data = record(value)
-  const status = record(data['status'])
-  let state: TerminalStatus
-  if (status['kind'] === 'running' && !('code' in status) && !('signal' in status)) state = { kind: 'running' }
-  else if (
+const terminalStatus = (status: Record<string, unknown>): TerminalStatus => {
+  if (status['kind'] === 'running' && !('code' in status) && !('signal' in status)) {
+    return { kind: 'running' }
+  }
+  if (
     status['kind'] === 'exited' &&
     !('signal' in status) &&
-    typeof status['code'] === 'number' &&
+    Predicate.isNumber(status['code']) &&
     Number.isInteger(status['code']) &&
-    status['code'] >= 0
-  )
-    state = { kind: 'exited', code: status['code'] }
-  else if (
+    status['code'] >= minimumApplicationExitCode
+  ) {
+    return { code: status['code'], kind: 'exited' }
+  }
+  if (
     status['kind'] === 'signaled' &&
     !('code' in status) &&
-    typeof status['signal'] === 'number' &&
+    Predicate.isNumber(status['signal']) &&
     Number.isInteger(status['signal']) &&
-    status['signal'] > 0
-  )
-    state = { kind: 'signaled', signal: status['signal'] }
-  else throw new TerminalError('Invalid terminal process status')
-  if (typeof data['termiosRestored'] !== 'boolean') throw new TerminalError('Invalid terminal restoration flag')
+    status['signal'] >= firstSignalNumber
+  ) {
+    return { kind: 'signaled', signal: status['signal'] }
+  }
+  throw new TerminalError('Invalid terminal process status')
+}
+
+const observation = (value: unknown): TerminalObservation => {
+  const data = record(value)
+  const state = terminalStatus(record(data['status']))
+  if (!Predicate.isBoolean(data['termiosRestored'])) {
+    throw new TerminalError('Invalid terminal restoration flag')
+  }
   return Object.freeze({
+    currentTermios: termios(data['currentTermios']),
+    initialTermios: termios(data['initialTermios']),
+    status: Object.freeze(state),
     stdout: bytes(data['stdout']),
     terminal: bytes(data['terminal']),
-    unreadInput: bytes(data['unreadInput']),
-    status: Object.freeze(state),
     termiosRestored: data['termiosRestored'],
-    initialTermios: termios(data['initialTermios']),
-    currentTermios: termios(data['currentTermios']),
+    unreadInput: bytes(data['unreadInput']),
   })
 }
 
-function duration(value: number): number {
-  if (!Number.isFinite(value) || value <= 0 || value > 60)
-    throw new TypeError('Terminal timeout must be in (0, 60] seconds')
-  return value
+const terminalErrorFromDriver = (failure: DriverError): TerminalError => {
+  const raw = Predicate.isNullish(failure.observation) ? undefined : record(failure.observation)
+  const captured =
+    raw && ('status' in raw ? observation(raw) : { stdout: bytes(raw['stdout']), terminal: bytes(raw['terminal']) })
+  return new TerminalError(failure.message, captured)
 }
 
-function geometry(rows: number, columns: number): void {
-  if (![rows, columns].every((value) => Number.isInteger(value) && value >= 1 && value <= 65535))
-    throw new TypeError('Terminal rows and columns must be integers in 1..65535')
-}
-
-async function invoke(
+const invoke = async (
   environment: Environment,
   mode: 'start' | 'request',
-  request: object,
-  command?: Command,
-  cleanupSignal?: AbortSignal,
-): Promise<unknown> {
+  invocation: DriverInvocation,
+): Promise<unknown> => {
   try {
-    return await invokeDriver(environment, mode, request, command, cleanupSignal)
-  } catch (cause) {
-    if (!(cause instanceof DriverError)) throw cause
-    let captured: TerminalOutput | TerminalObservation | undefined
-    if (cause.observation !== null && cause.observation !== undefined) {
-      const raw = record(cause.observation)
-      captured = 'status' in raw ? observation(raw) : { stdout: bytes(raw['stdout']), terminal: bytes(raw['terminal']) }
+    return await invokeDriver(environment, mode, invocation)
+  } catch (error) {
+    if (!(error instanceof DriverError)) {
+      throw error
     }
-    throw new TerminalError(cause.message, captured)
+    throw terminalErrorFromDriver(error)
   }
 }
 
-/** Own one Linux terminal session for the callback, then close and invalidate its handle. */
-export async function withTerminal<T>(
+const openTerminal = async (environment: Environment, command: Command, request: object): Promise<string> => {
+  const started = record(await invoke(environment, 'start', { command, request }))
+  const { path } = started
+  if (
+    !Predicate.isString(path) ||
+    !path.startsWith('/tmp/caseyard-pty-') ||
+    !path.endsWith('/socket') ||
+    path.includes('\0')
+  ) {
+    throw new TerminalError('Invalid terminal session path')
+  }
+  return path
+}
+
+const closeTerminal = async (environment: Environment, path: string): Promise<void> => {
+  const cleanup = new AbortController()
+  const timer = setTimeout(() => {
+    cleanup.abort(new Cause.TimeoutError('Terminal cleanup deadline exceeded'))
+  }, cleanupTimeoutMs)
+  try {
+    const result = await invoke(environment, 'request', {
+      request: { operation: 'close', path },
+      cleanupSignal: cleanup.signal,
+    })
+    // oxlint-disable-next-line rules/prefer-is-nullish -- Only an explicit JSON null acknowledges a successful driver close.
+    if (Predicate.isNotNull(result)) {
+      throw new TerminalError('Invalid terminal close response')
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const closeTerminalScope = async (environment: Environment, path: string, errors: unknown[]): Promise<void> => {
+  try {
+    await closeTerminal(environment, path)
+  } catch (error) {
+    errors.push(error)
+  }
+}
+
+const createTerminalRequest =
+  (
+    environment: Environment,
+    path: string,
+    lifecycle: { closed: boolean },
+  ): ((operation: string, fields?: object) => Promise<TerminalObservation>) =>
+  async (operation, fields = {}) => {
+    if (lifecycle.closed) {
+      throw new TerminalError('Terminal session is closed')
+    }
+    return observation(await invoke(environment, 'request', { request: { operation, path, ...fields } }))
+  }
+
+const validateTerminalCommand = (command: Command): void => {
+  validateCommand(command)
+  // Validate environment entries before a session can be created.
+  Iterator.from(command.env ?? []).forEach((entry) => {
+    parseEnvironmentEntry(entry)
+  })
+}
+
+const prepareTerminal = (
+  command: Command,
+  options: TerminalOptions,
+): { pipeInput: boolean; request: object; timeout: number } => {
+  validateTerminalCommand(command)
+  const rows = options.rows ?? defaultRows
+  const columns = options.columns ?? defaultColumns
+  geometry(rows, columns)
+  const timeout = duration(options.timeout ?? defaultTimeoutSeconds)
+  // oxlint-disable-next-line rules/prefer-is-nullish -- Null is malformed public input. Only an omitted option requests interactive input.
+  if (Predicate.isNotUndefined(options.input) && !(options.input instanceof Uint8Array)) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public terminal API rejects invalid input with TypeError before sending bytes.
+    throw new TypeError('Terminal input must be bytes')
+  }
+  const pipeInput = Predicate.isNotNullish(options.input)
+  const request = {
+    argv: command.args,
+    columns,
+    // oxlint-disable-next-line unicorn/no-null -- The driver wire protocol encodes interactive input as JSON null and finite pipe input as an array.
+    input: pipeInput ? [...options.input] : null,
+    rows,
+    timeout,
+  }
+  return { pipeInput, request, timeout }
+}
+
+const runWithTerminal = async <T>(
+  environment: Environment,
+  { path, pipeInput, timeout }: { path: string; pipeInput: boolean; timeout: number },
+  action: (terminal: TerminalSession) => Promise<T>,
+): Promise<T> => {
+  const lifecycle: ScopeOutcome<T> & { closed: boolean } = { closed: false, errors: [] }
+  const session = createTerminalSession(createTerminalRequest(environment, path, lifecycle), pipeInput, timeout)
+  try {
+    lifecycle.result = { value: await action(session) }
+    environment.signal.throwIfAborted()
+  } catch (error) {
+    lifecycle.errors.push(error)
+  }
+  lifecycle.closed = true
+  // Once the environment is cancelled, its container teardown is the final boundary.
+  if (!environment.signal.aborted) {
+    await closeTerminalScope(environment, path, lifecycle.errors)
+  }
+  return scopeResult(lifecycle, 'Terminal callback and cleanup failed', 'Terminal completed without a callback result')
+}
+
+/**
+ * Own one Linux terminal session for the callback, then close and invalidate its handle.
+ *
+ * @param {Environment} environment Container scope with a driver installed.
+ * @param {Command} command Command to run in the terminal.
+ * @param {TerminalOptions} options Terminal size, input, and timeout.
+ * @param {(terminal: TerminalSession) => Promise<T>} action Callback that uses the session.
+ * @returns {Promise<T>} Callback result after terminal cleanup.
+ */
+// oxlint-disable-next-line eslint/max-params -- Keep the published positional API for the environment, command, options, and lifetime callback.
+export const withTerminal = async <T>(
   environment: Environment,
   command: Command,
   options: TerminalOptions,
   action: (terminal: TerminalSession) => Promise<T>,
-): Promise<T> {
-  validateCommand(command)
-  // Validate environment entries before a session can be created.
-  for (const entry of command.env ?? [])
-    if (entry.indexOf('=') < 1) throw new TypeError('Environment entries must use NAME=value')
-  const rows = options.rows ?? 40
-  const columns = options.columns ?? 120
-  geometry(rows, columns)
-  const timeout = duration(options.timeout ?? 50)
-  const pipeInput = options.input !== undefined
-  if (options.input !== undefined && !(options.input instanceof Uint8Array))
-    throw new TypeError('Terminal input must be bytes')
-  const started = record(
-    await invoke(
-      environment,
-      'start',
-      {
-        argv: command.args,
-        rows,
-        columns,
-        timeout,
-        input: options.input === undefined ? null : [...options.input],
-      },
-      command,
-    ),
-  )
-  const path = started['path']
-  if (
-    typeof path !== 'string' ||
-    !path.startsWith('/tmp/caseyard-pty-') ||
-    !path.endsWith('/socket') ||
-    path.includes('\0')
-  )
-    throw new TerminalError('Invalid terminal session path')
-  let closed = false
-  const request = async (operation: string, fields: object = {}): Promise<TerminalObservation> => {
-    if (closed) throw new TerminalError('Terminal session is closed')
-    return observation(await invoke(environment, 'request', { path, operation, ...fields }))
-  }
-  const session: TerminalSession = Object.freeze({
-    observe: () => request('observe'),
-    async expect(channel: TerminalChannel, data: Uint8Array, seconds = timeout) {
-      if (channel !== 'stdout' && channel !== 'terminal')
-        return Promise.reject(new TypeError('Invalid terminal channel'))
-      if (!(data instanceof Uint8Array) || !data.length) return Promise.reject(new TypeError('Expected nonempty bytes'))
-      return request('expect', { channel, data: [...data], timeout: duration(seconds) })
-    },
-    async send(data: Uint8Array) {
-      if (!(data instanceof Uint8Array)) return Promise.reject(new TypeError('Terminal input must be bytes'))
-      if (pipeInput) return Promise.reject(new TypeError('Cannot send terminal input when stdin is a pipe'))
-      return request('send', { data: [...data] })
-    },
-    async resize(height: number, width: number) {
-      geometry(height, width)
-      return request('resize', { rows: height, columns: width })
-    },
-    async signal(name: TerminalSignal) {
-      if (!['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGKILL', 'SIGUSR1', 'SIGUSR2'].includes(name))
-        return Promise.reject(new TypeError('Unsupported terminal signal'))
-      return request('signal', { name })
-    },
-    wait: async (seconds = timeout) => request('wait', { timeout: duration(seconds) }),
-  })
-  const errors: unknown[] = []
-  let value!: T
-  try {
-    value = await action(session)
-    environment.signal.throwIfAborted()
-  } catch (cause) {
-    errors.push(cause)
-  }
-  closed = true
-  // Once the environment is cancelled, its container teardown is the final boundary.
-  if (!environment.signal.aborted) {
-    const cleanup = new AbortController()
-    const timer = setTimeout(() => cleanup.abort(new Error('Terminal cleanup deadline exceeded')), 30_000)
-    try {
-      const result = await invoke(environment, 'request', { path, operation: 'close' }, undefined, cleanup.signal)
-      if (result !== null) throw new TerminalError('Invalid terminal close response')
-    } catch (cause) {
-      errors.push(cause)
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-  if (errors.length === 1) throw errors[0]
-  if (errors.length) throw new AggregateError(errors, 'Terminal callback and cleanup failed')
-  return value
+): Promise<T> => {
+  const { pipeInput, request, timeout } = prepareTerminal(command, options)
+  const path = await openTerminal(environment, command, request)
+  return runWithTerminal(environment, { path, pipeInput, timeout }, action)
 }
