@@ -1,5 +1,5 @@
+import { describe, test } from '@effect/vitest'
 import { withEnvironment } from '@totto2727/caseyard'
-import { describe, test } from 'vitest'
 
 describe('multiple scenarios', () => {
   test.concurrent('prints greeting', async ({ expect, signal }) => {

@@ -3,9 +3,9 @@ import { once } from 'node:events'
 // oxlint-disable-next-line rules/no-node-imports -- Testcontainers and tar-stream exchange native Node streams.
 import { PassThrough, Readable } from 'node:stream'
 
+import { describe, expect, test } from '@effect/vitest'
 import { DockerError, withEnvironment } from '@totto2727/caseyard'
 import tar from 'tar-stream'
-import { describe, expect, test } from 'vitest'
 
 import { TestFailure, empty, getBackend, scoped } from './native-backend.ts'
 

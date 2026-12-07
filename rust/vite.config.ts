@@ -15,7 +15,6 @@ const cache = {
   output: ['target/**'],
 }
 
-// oxlint-disable-next-line import/no-default-export -- Vite+ loads configuration from the default export.
 export default defineConfig({
   run: {
     // Keep tasks ordered by dependencies where they share mutable build state.

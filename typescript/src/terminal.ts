@@ -200,7 +200,7 @@ const createTerminalRequest =
     path: string,
     lifecycle: { closed: boolean },
   ): ((operation: string, fields?: object) => Promise<TerminalObservation>) =>
-  async (operation, fields = {}) => {
+  async (operation, fields) => {
     if (lifecycle.closed) {
       throw new TerminalError('Terminal session is closed')
     }
@@ -217,24 +217,24 @@ const validateTerminalCommand = (command: Command): void => {
 
 const prepareTerminal = (
   command: Command,
-  options: TerminalOptions,
+  options: TerminalOptions | undefined,
 ): { pipeInput: boolean; request: object; timeout: number } => {
   validateTerminalCommand(command)
-  const rows = options.rows ?? defaultRows
-  const columns = options.columns ?? defaultColumns
+  const rows = options?.rows ?? defaultRows
+  const columns = options?.columns ?? defaultColumns
   geometry(rows, columns)
-  const timeout = duration(options.timeout ?? defaultTimeoutSeconds)
+  const timeout = duration(options?.timeout ?? defaultTimeoutSeconds)
   // oxlint-disable-next-line rules/prefer-is-nullish -- Null is malformed public input. Only an omitted option requests interactive input.
-  if (Predicate.isNotUndefined(options.input) && !(options.input instanceof Uint8Array)) {
+  if (Predicate.isNotUndefined(options?.input) && !(options.input instanceof Uint8Array)) {
     // oxlint-disable-next-line rules/require-tagged-error -- The public terminal API rejects invalid input with TypeError before sending bytes.
     throw new TypeError('Terminal input must be bytes')
   }
-  const pipeInput = Predicate.isNotNullish(options.input)
+  const pipeInput = Predicate.isNotNullish(options?.input)
   const request = {
     argv: command.args,
     columns,
     // oxlint-disable-next-line unicorn/no-null -- The driver wire protocol encodes interactive input as JSON null and finite pipe input as an array.
-    input: pipeInput ? [...options.input] : null,
+    input: Predicate.isNotNullish(options?.input) ? [...options.input] : null,
     rows,
     timeout,
   }
@@ -275,7 +275,7 @@ const runWithTerminal = async <T>(
 export const withTerminal = async <T>(
   environment: Environment,
   command: Command,
-  options: TerminalOptions,
+  options: TerminalOptions | undefined,
   action: (terminal: TerminalSession) => Promise<T>,
 ): Promise<T> => {
   const { pipeInput, request, timeout } = prepareTerminal(command, options)

@@ -1,6 +1,6 @@
+import { describe, expect, test } from '@effect/vitest'
 import { installDriver, withTerminal } from '@totto2727/caseyard'
 import type * as testcontainers from 'testcontainers'
-import { describe, expect, test } from 'vitest'
 
 import { getBackend, driverScoped, empty, noop, scoped } from './native-backend.ts'
 
@@ -36,7 +36,7 @@ describe('static driver installation', () => {
     expect.hasAssertions()
     await scoped(async (env) => {
       await expect(env.snapshot(['/file'])).rejects.toThrow('installDriver')
-      await expect(withTerminal(env, { args: ['tool'] }, {}, noop)).rejects.toThrow('installDriver')
+      await expect(withTerminal(env, { args: ['tool'] }, undefined, noop)).rejects.toThrow('installDriver')
     })
     expect(backend.container.exec).not.toHaveBeenCalled()
   })

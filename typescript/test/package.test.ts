@@ -1,5 +1,7 @@
+import { describe, expect, expectTypeOf, test } from '@effect/vitest'
 import * as cli from '@totto2727/caseyard'
-import { describe, expect, expectTypeOf, test, vi } from 'vitest'
+// oxlint-disable-next-line rules/require-effect-vitest -- Vitest requires importing vi directly from 'vitest' to resolve its mocks API.
+import { vi } from 'vitest'
 
 describe('published package entrypoints', () => {
   test('built package exposes only the public API through its declared entrypoints', () => {

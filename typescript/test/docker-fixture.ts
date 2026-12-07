@@ -5,10 +5,10 @@ import { readFile } from 'node:fs/promises'
 // oxlint-disable-next-line rules/no-node-imports -- Node provides a custom promisified execFile implementation with stdout and stderr.
 import { promisify } from 'node:util'
 
+import { afterAll, assert, beforeAll, expect } from '@effect/vitest'
 import { installDriver } from '@totto2727/caseyard'
 import type { Environment } from '@totto2727/caseyard'
 import { Data } from 'effect'
-import { afterAll, assert, beforeAll, expect as expectFixture } from 'vitest'
 
 export const image = 'e2e-example:local'
 export const empty = { exitCode: 0, stderr: '', stdout: '' }
@@ -50,12 +50,12 @@ export const useDockerSuite = (): {
 
   const checkIdentity = async (env: Environment, expectedImageID = fixture.imageID): Promise<void> => {
     const hostname = await env.run({ args: ['hostname'] })
-    expectFixture(hostname.exitCode).toBe(expectedExitCode)
-    expectFixture(hostname.stderr).toBe('')
+    expect(hostname.exitCode).toBe(expectedExitCode)
+    expect(hostname.stderr).toBe('')
     const id = hostname.stdout.trim()
-    expectFixture(id).toMatch(/^[a-f0-9]{12}$/u)
+    expect(id).toMatch(/^[a-f0-9]{12}$/u)
     identities.push(id)
-    await expectFixture(docker('inspect', '--format', '{{.Image}}', id)).resolves.toBe(expectedImageID)
+    await expect(docker('inspect', '--format', '{{.Image}}', id)).resolves.toBe(expectedImageID)
   }
 
   return { checkIdentity }
@@ -63,8 +63,8 @@ export const useDockerSuite = (): {
 
 export const installFixtureDriver = async (env: Environment): Promise<void> => {
   const machine = await env.run({ args: ['uname', '-m'] })
-  expectFixture(machine.exitCode).toBe(expectedExitCode)
+  expect(machine.exitCode).toBe(expectedExitCode)
   const architecture = machine.stdout.trim() === 'aarch64' ? 'arm64' : 'amd64'
-  expectFixture(['aarch64', 'x86_64']).toContain(machine.stdout.trim())
+  expect(['aarch64', 'x86_64']).toContain(machine.stdout.trim())
   await installDriver(env, await readFile(new URL(`../../go/target/driver-linux-${architecture}`, import.meta.url)))
 }

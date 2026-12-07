@@ -1,7 +1,9 @@
+import { describe, expect, test } from '@effect/vitest'
 import { DeadlineError, withEnvironment } from '@totto2727/caseyard'
 import type { Command } from '@totto2727/caseyard'
 import * as testcontainers from 'testcontainers'
-import { describe, expect, test, vi } from 'vitest'
+// oxlint-disable-next-line rules/require-effect-vitest -- Vitest requires importing vi directly from 'vitest' to resolve its mocks API.
+import { vi } from 'vitest'
 
 import { TestFailure, empty, failedAction, getBackend, noop, scoped } from './native-backend.ts'
 
@@ -109,7 +111,7 @@ describe('scope lifecycle', () => {
 
   test('returns arbitrary callback results after cleanup and closes its signal', async () => {
     const value = { value: 42 }
-    const callback: { signal?: AbortSignal } = {}
+    const callback: { signal: AbortSignal | undefined } = { signal: undefined }
     await expect(
       withEnvironment('local', async (env) => {
         const { signal } = env

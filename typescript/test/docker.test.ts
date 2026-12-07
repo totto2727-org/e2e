@@ -1,5 +1,5 @@
+import { describe, test } from '@effect/vitest'
 import { DeadlineError, withEnvironment } from '@totto2727/caseyard'
-import { describe, test } from 'vitest'
 
 import { empty, image, installFixtureDriver, useDockerSuite } from './docker-fixture.ts'
 

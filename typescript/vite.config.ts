@@ -1,7 +1,6 @@
 import preset from '@totto2727/oxlint/preset/library'
 import { defineConfig } from 'vite-plus'
 
-// oxlint-disable-next-line import/no-default-export -- Vite+ loads configuration from the default export.
 export default defineConfig({
   lint: {
     env: { node: true },

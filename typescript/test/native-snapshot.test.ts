@@ -1,5 +1,5 @@
+import { assert, describe, expect, test } from '@effect/vitest'
 import type { FilesystemSnapshot } from '@totto2727/caseyard'
-import { assert, describe, expect, test } from 'vitest'
 
 import { getBackend, driverResult, driverScoped, empty, scoped } from './native-backend.ts'
 

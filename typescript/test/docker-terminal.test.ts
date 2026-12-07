@@ -1,6 +1,6 @@
+import { assert, describe, test } from '@effect/vitest'
 import { withEnvironment, withTerminal } from '@totto2727/caseyard'
 import type { TerminalSession } from '@totto2727/caseyard'
-import { assert, describe, test } from 'vitest'
 
 import { DockerTestFailure, docker, empty, image, installFixtureDriver, useDockerSuite } from './docker-fixture.ts'
 
@@ -108,7 +108,7 @@ describe('non-root terminal driver installation', () => {
         await withTerminal(
           env,
           { args: ['sh', '-c', String.raw`printf "\377"; printf nonroot >&2`] },
-          {},
+          undefined,
           async (terminal) => {
             const result = await terminal.wait()
             expect(result.stdout).toEqual(Buffer.from([255]))
@@ -145,7 +145,7 @@ describe('interactive terminal sessions', () => {
               `trap 'stty size < /dev/tty >&2; exit 0' WINCH; printf 'ready:tail' >&2; while :; do sleep 1; done`,
             ],
           },
-          {},
+          undefined,
           async (session) => {
             await session.expect('terminal', Buffer.from('ready:'))
             await session.expect('terminal', Buffer.from('tail'))
@@ -170,7 +170,7 @@ describe('interactive terminal sessions', () => {
       async (env) => {
         await checkIdentity(env)
         await installFixtureDriver(env)
-        await withTerminal(env, { args: ['sh', '-c', 'printf ready >&2; cat'] }, {}, async (session) => {
+        await withTerminal(env, { args: ['sh', '-c', 'printf ready >&2; cat'] }, undefined, async (session) => {
           await session.expect('terminal', Buffer.from('ready'))
           await expect(session.expect('stdout', Buffer.from('missing'), 0.1)).rejects.toMatchObject({
             name: 'TerminalError',
@@ -211,7 +211,7 @@ describe('terminal signals and cleanup', () => {
               `saved=$(stty -g < /dev/tty); stty raw -echo < /dev/tty; trap 'stty "$saved" < /dev/tty; printf "\\033[?25h\\033[?1049l" >&2; exit 130' INT; printf '\\033[?1049h\\033[?25lready' >&2; while :; do sleep 0.02; done`,
             ],
           },
-          {},
+          undefined,
           async (session) => {
             await session.expect('terminal', Buffer.from('ready'))
             await session.signal('SIGINT')
@@ -222,13 +222,13 @@ describe('terminal signals and cleanup', () => {
             expect(done.currentTermios).toEqual(done.initialTermios)
           },
         )
-        const handle: { session?: TerminalSession } = {}
+        const handle: { session: TerminalSession | undefined } = { session: undefined }
         const cause = new DockerTestFailure({ message: 'consumer assertion failed' })
         await expect(
           withTerminal(
             env,
             { args: ['sh', '-c', 'echo $$ > /workspace/terminal-pid; printf ready >&2; exec sleep infinity'] },
-            {},
+            undefined,
             async (session) => {
               handle.session = session
               await session.expect('terminal', Buffer.from('ready'))
@@ -278,7 +278,7 @@ describe('terminal rendering: raw keys and TERM', () => {
             env: ['HOME=/workspace/caller-home', 'TERM=xterm-256color'],
             workingDir: '/workspace',
           },
-          {},
+          undefined,
           async (terminal) => {
             await terminal.expect('stdout', Buffer.from('fragment'))
             await expect(terminal.expect('terminal', Buffer.from('prompt>'), 0.1)).rejects.toMatchObject({
@@ -333,7 +333,7 @@ describe('terminal rendering: raw keys and TERM', () => {
             ],
             env: ['TERM=unsupported-caseyard'],
           },
-          {},
+          undefined,
           async (terminal) => {
             const done = await terminal.wait()
             expect(done.stdout).toEqual(Buffer.alloc(0))

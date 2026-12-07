@@ -1,7 +1,9 @@
+import { afterEach, beforeEach } from '@effect/vitest'
 import { installDriver, withEnvironment } from '@totto2727/caseyard'
 import type { Environment } from '@totto2727/caseyard'
 import type * as testcontainers from 'testcontainers'
-import { afterEach, beforeEach, vi } from 'vitest'
+// oxlint-disable-next-line rules/require-effect-vitest -- Vitest requires importing vi directly from 'vitest' to resolve its mocks API.
+import { vi } from 'vitest'
 
 const mocks = vi.hoisted(() => {
   const container = {

@@ -1,8 +1,10 @@
+import { assert, describe, expect, test } from '@effect/vitest'
 import { withEnvironment, withTerminal } from '@totto2727/caseyard'
 import type { TerminalSession } from '@totto2727/caseyard'
 import { Predicate } from 'effect'
 import type * as testcontainers from 'testcontainers'
-import { assert, describe, expect, test, vi } from 'vitest'
+// oxlint-disable-next-line rules/require-effect-vitest -- Vitest requires importing vi directly from 'vitest' to resolve its mocks API.
+import { vi } from 'vitest'
 
 import {
   TestFailure,
@@ -65,7 +67,7 @@ describe('scoped terminals', () => {
       'local',
       async (env) => {
         await installMock(env)
-        await withTerminal(env, { args: ['tool'] }, {}, async () => {
+        await withTerminal(env, { args: ['tool'] }, undefined, async () => {
           backend.container.exec.mockImplementationOnce(async () => {
             closing.resolve(true)
             return closed.promise
@@ -94,7 +96,7 @@ describe('terminal cleanup deadlines', () => {
     const closing = Promise.withResolvers<true>()
     const execution = scoped(async (env) => {
       await installMock(env)
-      await withTerminal(env, { args: ['tool'] }, {}, async () => {
+      await withTerminal(env, { args: ['tool'] }, undefined, async () => {
         await vi.advanceTimersByTimeAsync(59_999)
         backend.container.exec.mockImplementationOnce(async () => {
           closing.resolve(true)
@@ -125,13 +127,13 @@ describe('terminal request cancellation', () => {
     terminalBackend()
     const controller = new AbortController()
     const reason = new DOMException('cancel terminal', 'AbortError')
-    const handle: { session?: TerminalSession } = {}
+    const handle: { session: TerminalSession | undefined } = { session: undefined }
     await expect(
       withEnvironment(
         'local',
         async (env) => {
           await installMock(env)
-          await withTerminal(env, { args: ['tool'] }, {}, async (session) => {
+          await withTerminal(env, { args: ['tool'] }, undefined, async (session) => {
             handle.session = session
             backend.container.exec.mockReturnValueOnce(Promise.withResolvers<never>().promise)
             const observing = session.observe()
@@ -154,7 +156,7 @@ describe('terminal request cancellation', () => {
     expect.hasAssertions()
     terminalBackend()
     await driverScoped(async (env) => {
-      await withTerminal(env, { args: ['tool'] }, {}, async (session) => {
+      await withTerminal(env, { args: ['tool'] }, undefined, async (session) => {
         const calls = backend.container.exec.mock.calls.length
         await expect(session.expect('stdout', Buffer.alloc(0))).rejects.toBeInstanceOf(TypeError)
         await expect(session.expect('stdout', Buffer.from('x'), 0)).rejects.toBeInstanceOf(TypeError)
@@ -170,24 +172,29 @@ describe('terminal process I/O', () => {
   test('preserves raw bytes and normalized settings, forwards command context, closes and invalidates the handle', async () => {
     expect.hasAssertions()
     terminalBackend()
-    const handle: { session?: TerminalSession } = {}
+    const handle: { session: TerminalSession | undefined } = { session: undefined }
     await driverScoped(async (env) => {
       await expect(
-        withTerminal(env, { args: ['tool', ''], env: ['A=b=c'], workingDir: '/workspace' }, {}, async (session) => {
-          handle.session = session
-          await expect(session.observe()).resolves.toStrictEqual({
-            ...terminalObservation,
-            stdout: Buffer.from([0, 255, 27]),
-            terminal: Buffer.from([27, 91, 65]),
-            unreadInput: Buffer.from([10]),
-          })
-          await session.expect('terminal', Buffer.from([27]), 1)
-          await session.send(Buffer.from([3, 4]))
-          await session.resize(20, 80)
-          await session.signal('SIGINT')
-          await session.wait(1)
-          return 42
-        }),
+        withTerminal(
+          env,
+          { args: ['tool', ''], env: ['A=b=c'], workingDir: '/workspace' },
+          undefined,
+          async (session) => {
+            handle.session = session
+            await expect(session.observe()).resolves.toStrictEqual({
+              ...terminalObservation,
+              stdout: Buffer.from([0, 255, 27]),
+              terminal: Buffer.from([27, 91, 65]),
+              unreadInput: Buffer.from([10]),
+            })
+            await session.expect('terminal', Buffer.from([27]), 1)
+            await session.send(Buffer.from([3, 4]))
+            await session.resize(20, 80)
+            await session.signal('SIGINT')
+            await session.wait(1)
+            return 42
+          },
+        ),
       ).resolves.toBe(42)
       assert(handle.session, 'Expected a terminal session')
       await expect(handle.session.observe()).rejects.toThrow('closed')
@@ -207,6 +214,7 @@ describe('terminal process I/O', () => {
         'request',
         JSON.stringify({ operation: 'close', path: '/tmp/caseyard-pty-test/socket' }),
       ],
+      // oxlint-disable-next-line rules/no-empty-object -- Testcontainers exec receives an empty env record when no env entries are configured.
       { env: {} },
     )
   })
@@ -219,10 +227,13 @@ describe('terminal callback failures', () => {
       expect.hasAssertions()
       terminalBackend()
       await driverScoped(async (env) => {
-        await expect(withTerminal(env, { args: ['tool'] }, {}, async () => failedAction(cause))).rejects.toBe(cause)
+        await expect(withTerminal(env, { args: ['tool'] }, undefined, async () => failedAction(cause))).rejects.toBe(
+          cause,
+        )
       })
       expect(backend.container.exec).toHaveBeenLastCalledWith(
         expect.arrayContaining([expect.stringContaining('"operation":"close"')]),
+        // oxlint-disable-next-line rules/no-empty-object -- Testcontainers exec receives an empty env record when no env entries are configured.
         { env: {} },
       )
     },
@@ -240,7 +251,9 @@ describe('terminal callback failures', () => {
         // oxlint-disable-next-line unicorn/no-null -- The Go driver serializes the observation field as JSON null when an error has no terminal observation.
         stdout: JSON.stringify({ error: 'close failed', observation: null, ok: false }),
       })
-      await expect(withTerminal(env, { args: ['tool'] }, {}, async () => failedAction(cause))).rejects.toMatchObject({
+      await expect(
+        withTerminal(env, { args: ['tool'] }, undefined, async () => failedAction(cause)),
+      ).rejects.toMatchObject({
         errors: [cause, expect.objectContaining({ message: 'close failed', name: 'TerminalError' })],
         name: 'AggregateError',
       })
@@ -277,7 +290,7 @@ describe('terminal observation validation', () => {
     expect.hasAssertions()
     terminalBackend(value)
     await driverScoped(async (env) => {
-      await withTerminal(env, { args: ['tool'] }, {}, async (session) => {
+      await withTerminal(env, { args: ['tool'] }, undefined, async (session) => {
         await expect(session.observe()).rejects.toThrow(/^(?:Invalid terminal |Invalid driver byte array)/u)
       })
     })
@@ -287,7 +300,7 @@ describe('terminal observation validation', () => {
     expect.hasAssertions()
     terminalBackend()
     await driverScoped(async (env) => {
-      await withTerminal(env, { args: ['tool'] }, {}, async (session) => {
+      await withTerminal(env, { args: ['tool'] }, undefined, async (session) => {
         backend.container.exec.mockResolvedValueOnce({
           ...empty,
           exitCode: 1,

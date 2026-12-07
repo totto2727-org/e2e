@@ -11,6 +11,7 @@ import { dockerFailure, scopeResult } from './errors.ts'
 import type { ScopeOutcome } from './errors.ts'
 
 const randomOwner = SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
+  // oxlint-disable-next-line rules/no-effect-provide -- Container startup is a synchronous boundary providing WebCrypto randomness for ownership labels.
   Effect.provide(SecureRandom.layerWebCrypto),
 )
 

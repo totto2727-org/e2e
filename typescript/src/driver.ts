@@ -144,8 +144,8 @@ export const invokeDriver = async (
   signal.throwIfAborted()
   const invocation: Command = {
     args: [requireDriver(environment), mode, JSON.stringify(request)],
-    ...(Predicate.isNullish(command?.workingDir) ? {} : { workingDir: command.workingDir }),
-    ...(Predicate.isNullish(command?.env) ? {} : { env: command.env }),
+    ...(Predicate.isNullish(command?.workingDir) ? undefined : { workingDir: command.workingDir }),
+    ...(Predicate.isNullish(command?.env) ? undefined : { env: command.env }),
   }
   const cleanup = cleanupExecutors.get(environment)
   if (cleanupSignal && !cleanup) {

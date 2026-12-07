@@ -173,7 +173,7 @@ export class DockerEnvironment implements Environment {
       signal.throwIfAborted()
       const result = await untilCancelled(
         this.container.exec([...command.args], {
-          ...(Predicate.isNullish(command.workingDir) ? {} : { workingDir: command.workingDir }),
+          ...(Predicate.isNullish(command.workingDir) ? undefined : { workingDir: command.workingDir }),
           env,
         }),
         signal,
