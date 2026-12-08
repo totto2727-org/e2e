@@ -1,20 +1,25 @@
-import { posix } from 'node:path'
+// oxlint-disable-next-line rules/no-node-imports -- Container file paths always use POSIX dirname, including on Windows hosts.
+import nodePath from 'node:path'
+// oxlint-disable-next-line rules/no-node-imports -- The abortable pipeline connects Testcontainers' archive stream to tar-stream and forwards native stream errors.
 import { pipeline } from 'node:stream/promises'
 
+import { Cause, Predicate, String } from 'effect'
 import tar from 'tar-stream'
 import type { StartedTestContainer } from 'testcontainers'
 
-import { untilCancelled } from './cancellation.js'
-import { registerDriverWriter, registerDriverCleanup } from './driver.js'
-import { DockerError, dockerFailure } from './errors.js'
-import { captureSnapshot, type FilesystemSnapshot } from './snapshot.js'
+import { untilCancelled } from './cancellation.ts'
+import { registerDriverWriter, registerDriverCleanup } from './driver.ts'
+import { DockerError, dockerFailure } from './errors.ts'
+import { ExecutionError } from './execution-error.ts'
+import { captureSnapshot } from './snapshot.ts'
+import type { FilesystemSnapshot } from './snapshot.ts'
 
 export type PathKind = 'missing' | 'file' | 'directory' | 'symlink' | 'other'
 
 export interface Command {
-  args: readonly string[]
+  args: Readonly<string[]>
   workingDir?: string
-  env?: readonly string[]
+  env?: Readonly<string[]>
 }
 export interface Result {
   exitCode: number
@@ -27,174 +32,238 @@ export interface PartialResult {
   exitCode?: never
 }
 
-export class ExecutionError extends Error {
-  readonly partialResult: PartialResult
+const text = (value: unknown, description: string): void => {
+  if (!Predicate.isString(value) || value.includes('\0')) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public command and file APIs reject invalid strings with TypeError.
+    throw new TypeError(`${description} must be a NUL-free string`)
+  }
+}
+const pathValue = (path: string): void => {
+  text(path, 'Path')
+  if (!path) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public file methods reject empty paths with TypeError before invoking Docker.
+    throw new TypeError('Path must not be empty')
+  }
+}
+export const validateCommand = (command: Command): void => {
+  const args: Readonly<unknown[]> = command.args
+  if (!Array.isArray(args) || !Predicate.isString(args[0]) || !args[0]) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public command API rejects invalid argv with TypeError before invoking Docker.
+    throw new TypeError('Command requires a nonempty executable')
+  }
+  Iterator.from(args).forEach((arg) => {
+    text(arg, 'Argument')
+  })
+  // oxlint-disable-next-line rules/prefer-is-nullish -- JavaScript callers may omit workingDir, but an explicit null must fail string validation.
+  if (Predicate.isNotUndefined(command.workingDir)) {
+    text(command.workingDir, 'Working directory')
+  }
+  Iterator.from(command.env ?? []).forEach((entry) => {
+    text(entry, 'Environment entry')
+  })
+}
 
-  constructor(partialResult: PartialResult, cause: unknown) {
-    super('Command execution failed', { cause })
-    this.partialResult = partialResult
-    this.name = 'ExecutionError'
+export const parseEnvironmentEntry = (entry: string): [string, string] => {
+  const [name = '', ...values] = entry.split('=')
+  if (!name || !values.length) {
+    // oxlint-disable-next-line rules/require-tagged-error -- The public command API rejects malformed environment entries with TypeError.
+    throw new TypeError('Environment entries must use NAME=value')
+  }
+  return [name, values.join('=')]
+}
+
+export type Environment = Readonly<{
+  signal: AbortSignal
+  run: (command: Command) => Promise<Result>
+  writeFile: (path: string, bytes: Uint8Array) => Promise<void>
+  readFile: (path: string) => Promise<Buffer>
+  pathKind: (path: string) => Promise<PathKind>
+  readSymlink: (path: string) => Promise<string>
+  snapshot: (paths: Readonly<string[]>) => Promise<FilesystemSnapshot>
+}>
+
+const closeLateArchive = async (copying: Promise<NodeJS.ReadableStream>): Promise<void> => {
+  try {
+    const stream = await copying
+    if ('destroy' in stream && Predicate.isFunction(stream.destroy)) {
+      // oxlint-disable-next-line typescript/no-unsafe-call -- The stream's optional destroy method has no public type.
+      stream.destroy()
+    }
+  } catch {
+    // The original error is already returned to the caller.
   }
 }
 
-function text(value: string, description: string): void {
-  if (typeof value !== 'string' || value.includes('\0')) throw new TypeError(`${description} must be a NUL-free string`)
-}
-function pathValue(path: string): void {
-  text(path, 'Path')
-  if (!path) throw new TypeError('Path must not be empty')
-}
-export function validateCommand(command: Command): void {
-  if (!Array.isArray(command.args) || !command.args.length || !command.args[0])
-    throw new TypeError('Command requires a nonempty executable')
-  for (const arg of command.args) text(arg, 'Argument')
-  if (command.workingDir !== undefined) text(command.workingDir, 'Working directory')
-  for (const entry of command.env ?? []) text(entry, 'Environment entry')
+const regularFileMode = 0o644
+const driverFileMode = 0o755
+const successfulExitCode = 0
+const falsePredicateExitCode = 1
+const readlinkTerminator = '\n'
+const readlinkTargetStart = 0
+export const minimumApplicationExitCode = 0
+
+const expectedArchiveFileCount = 1
+const observeArchiveEntries = (extract: ReturnType<typeof tar.extract>): { files: Buffer[]; invalid: boolean } => {
+  const observation: { files: Buffer[]; invalid: boolean } = { files: [], invalid: false }
+  extract.on('entry', (header, stream, next) => {
+    if (header.type !== 'file') {
+      observation.invalid = true
+    }
+    const chunks: Buffer[] = []
+    stream.on('data', (chunk: unknown) => {
+      if (!(chunk instanceof Uint8Array)) {
+        extract.destroy(new DockerError('Expected archive byte stream'))
+        return
+      }
+      chunks.push(Buffer.from(chunk))
+    })
+    stream.on('error', (error: Error) => {
+      extract.destroy(error)
+    })
+    stream.on('end', () => {
+      observation.files.push(Buffer.concat(chunks))
+      next()
+    })
+  })
+  return observation
 }
 
-export interface Environment {
-  readonly signal: AbortSignal
-  run(command: Command): Promise<Result>
-  writeFile(path: string, bytes: Uint8Array): Promise<void>
-  readFile(path: string): Promise<Buffer>
-  pathKind(path: string): Promise<PathKind>
-  readSymlink(path: string): Promise<string>
-  snapshot(paths: readonly string[]): Promise<FilesystemSnapshot>
+const readArchiveFile = async (archive: NodeJS.ReadableStream, signal: AbortSignal): Promise<Buffer> => {
+  const extract = tar.extract()
+  const observation = observeArchiveEntries(extract)
+  try {
+    await pipeline(archive, extract, { signal })
+    const [file] = observation.files
+    if (observation.invalid || observation.files.length !== expectedArchiveFileCount || Predicate.isNullish(file)) {
+      throw new DockerError('Expected one regular file in Docker archive')
+    }
+    return file
+  } catch (error) {
+    signal.throwIfAborted()
+    throw error
+  }
 }
 
 export class DockerEnvironment implements Environment {
-  private readonly container: StartedTestContainer
-  readonly signal: AbortSignal
+  private container: StartedTestContainer
+  public signal: AbortSignal
 
-  constructor(container: StartedTestContainer, signal: AbortSignal) {
+  public constructor(container: StartedTestContainer, signal: AbortSignal) {
     this.container = container
     this.signal = signal
-    registerDriverWriter(this, (path, bytes) => this.write(path, bytes, 0o755))
-    registerDriverCleanup(this, (command, cleanupSignal) => this.execute(command, cleanupSignal))
+    registerDriverWriter(this, async (path, bytes) => {
+      await this.write(path, bytes, driverFileMode)
+    })
+    registerDriverCleanup(this, async (command, cleanupSignal) => this.execute(command, cleanupSignal))
   }
 
-  async snapshot(paths: readonly string[]): Promise<FilesystemSnapshot> {
+  public async snapshot(paths: Readonly<string[]>): Promise<FilesystemSnapshot> {
     this.signal.throwIfAborted()
     return captureSnapshot(this, paths)
   }
 
-  async run(command: Command): Promise<Result> {
+  public async run(command: Command): Promise<Result> {
     return this.execute(command, this.signal)
   }
 
   private async execute(command: Command, signal: AbortSignal): Promise<Result> {
     validateCommand(command)
-    const env = Object.fromEntries(
-      (command.env ?? []).map((entry) => {
-        const separator = entry.indexOf('=')
-        if (separator < 1) throw new TypeError('Environment entries must use NAME=value')
-        return [entry.slice(0, separator), entry.slice(separator + 1)]
-      }),
-    )
+    const env = Object.fromEntries((command.env ?? []).map((entry) => parseEnvironmentEntry(entry)))
     try {
       signal.throwIfAborted()
       const result = await untilCancelled(
         this.container.exec([...command.args], {
-          ...(command.workingDir === undefined ? {} : { workingDir: command.workingDir }),
+          ...(Predicate.isNullish(command.workingDir) ? undefined : { workingDir: command.workingDir }),
           env,
         }),
         signal,
       )
-      if (!Number.isInteger(result.exitCode) || result.exitCode < 0)
+      if (!Number.isInteger(result.exitCode) || result.exitCode < minimumApplicationExitCode) {
         throw new DockerError('Testcontainers did not report an application exit code')
-      return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr }
-    } catch (cause) {
+      }
+      return { exitCode: result.exitCode, stderr: result.stderr, stdout: result.stdout }
+    } catch (error) {
       // Testcontainers exposes output only after exec succeeds, never on rejection.
+      const cause: unknown = signal.aborted ? signal.reason : dockerFailure(error)
       throw new ExecutionError(
-        { stdout: '', stderr: '' },
-        signal.aborted ? signal.reason : cause instanceof DockerError ? cause : dockerFailure(cause),
+        { stderr: '', stdout: '' },
+        error instanceof DockerError && !signal.aborted ? error : cause,
       )
     }
   }
 
-  async writeFile(path: string, bytes: Uint8Array): Promise<void> {
-    return this.write(path, bytes, 0o644)
+  public async writeFile(path: string, bytes: Uint8Array): Promise<void> {
+    await this.write(path, bytes, regularFileMode)
   }
 
-  private async write(path: string, bytes: Uint8Array, mode: number): Promise<void> {
-    pathValue(path)
+  private async write(filePath: string, bytes: Uint8Array, mode: number): Promise<void> {
+    pathValue(filePath)
     this.signal.throwIfAborted()
-    if (!(await this.probe('-d', posix.dirname(path)))) throw new Error(`Parent directory does not exist: ${path}`)
+    if (!(await this.probe('-d', nodePath.posix.dirname(filePath)))) {
+      throw new Cause.NoSuchElementError(`Parent directory does not exist: ${filePath}`)
+    }
     try {
       await untilCancelled(
-        this.container.copyContentToContainer([{ target: path, content: Buffer.from(bytes), mode }]),
+        this.container.copyContentToContainer([{ content: Buffer.from(bytes), mode, target: filePath }]),
         this.signal,
       )
-    } catch (cause) {
-      throw this.signal.aborted ? this.signal.reason : dockerFailure(cause)
+    } catch (error) {
+      throw this.signal.aborted ? this.signal.reason : dockerFailure(error)
     }
   }
 
-  async readFile(path: string): Promise<Buffer> {
+  public async readFile(path: string): Promise<Buffer> {
     pathValue(path)
     this.signal.throwIfAborted()
     const copying = this.container.copyArchiveFromContainer(path)
-    let archive: NodeJS.ReadableStream
-    try {
-      archive = await untilCancelled(copying, this.signal)
-    } catch (cause) {
-      // A response that arrives after cancellation is still ours to close.
-      void copying
-        .then((stream) => {
-          if ('destroy' in stream && typeof stream.destroy === 'function') stream.destroy()
-        })
-        .catch(() => {})
-      throw this.signal.aborted ? this.signal.reason : dockerFailure(cause)
+    const readArchive = async (): Promise<NodeJS.ReadableStream> => {
+      try {
+        return await untilCancelled(copying, this.signal)
+      } catch (error) {
+        // A response that arrives after cancellation is still ours to close.
+        void closeLateArchive(copying)
+        this.signal.throwIfAborted()
+        throw dockerFailure(error)
+      }
     }
-    const extract = tar.extract()
-    const files: Buffer[] = []
-    let invalid = false
-    extract.on('entry', (header, stream, next) => {
-      if (header.type !== 'file') invalid = true
-      const chunks: Buffer[] = []
-      stream.on('data', (chunk: unknown) => {
-        if (!(chunk instanceof Uint8Array)) {
-          extract.destroy(new DockerError('Expected archive byte stream'))
-          return
-        }
-        chunks.push(Buffer.from(chunk))
-      })
-      stream.on('error', (error: Error) => extract.destroy(error))
-      stream.on('end', () => {
-        files.push(Buffer.concat(chunks))
-        next()
-      })
-    })
-    try {
-      await pipeline(archive, extract, { signal: this.signal })
-      if (invalid || files.length !== 1) throw new DockerError('Expected one regular file in Docker archive')
-      return files[0]!
-    } catch (cause) {
-      throw this.signal.aborted ? this.signal.reason : cause
-    }
+    return readArchiveFile(await readArchive(), this.signal)
   }
 
   private async probe(flag: string, path: string): Promise<boolean> {
     pathValue(path)
     const result = await this.run({ args: ['test', flag, path] })
-    if (result.exitCode !== 0 && result.exitCode !== 1)
+    if (result.exitCode !== successfulExitCode && result.exitCode !== falsePredicateExitCode) {
       throw new DockerError(`Path probe failed: ${JSON.stringify(result)}`)
-    return result.exitCode === 0
+    }
+    return result.exitCode === successfulExitCode
   }
 
-  async pathKind(path: string): Promise<PathKind> {
-    if (await this.probe('-L', path)) return 'symlink'
-    if (await this.probe('-f', path)) return 'file'
-    if (await this.probe('-d', path)) return 'directory'
-    if (!(await this.probe('-e', path))) return 'missing'
+  public async pathKind(path: string): Promise<PathKind> {
+    if (await this.probe('-L', path)) {
+      return 'symlink'
+    }
+    if (await this.probe('-f', path)) {
+      return 'file'
+    }
+    if (await this.probe('-d', path)) {
+      return 'directory'
+    }
+    if (!(await this.probe('-e', path))) {
+      return 'missing'
+    }
     return 'other'
   }
 
-  async readSymlink(path: string): Promise<string> {
+  public async readSymlink(path: string): Promise<string> {
     pathValue(path)
     const result = await this.run({ args: ['readlink', '--', path] })
-    if (result.exitCode !== 0 || result.stderr !== '' || !result.stdout.endsWith('\n'))
+    if (
+      result.exitCode !== successfulExitCode ||
+      String.isNonEmpty(result.stderr) ||
+      !result.stdout.endsWith(readlinkTerminator)
+    ) {
       throw new DockerError(`Symbolic link read failed: ${JSON.stringify(result)}`)
-    return result.stdout.slice(0, -1)
+    }
+    return result.stdout.slice(readlinkTargetStart, -readlinkTerminator.length)
   }
 }
