@@ -25,3 +25,7 @@ jobs:
         run: |
           eval "$(nix print-dev-env "$GITHUB_WORKSPACE#ci")"
           vp run -r ci
+      - name: Verify the unkernel backend without Docker
+        run: |
+          eval "$(nix print-dev-env "$GITHUB_WORKSPACE#ci")"
+          vp run @totto2727/caseyard#e2e:unkernel
