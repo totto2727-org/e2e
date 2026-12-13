@@ -9,7 +9,17 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 pub(super) fn disconnected_environment() -> Result<Environment, Error> {
     Ok(Environment {
         container: Weak::new(),
-        docker: bollard::Docker::connect_with_local_defaults()?,
+        docker: bollard::Docker::connect_with_custom_transport(
+            |request: bollard::BollardRequest| async move {
+                panic!(
+                    "disconnected fixture issued a Docker request: {}",
+                    request.uri()
+                )
+            },
+            Some("http://disconnected.invalid"),
+            1,
+            bollard::API_DEFAULT_VERSION,
+        )?,
         id: "native-no-container".into(),
         deadline: Instant::now() + CASE_BUDGET,
         cancel: CancellationToken::new(),

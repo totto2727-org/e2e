@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`Filesystem snapshots > exposes sorted plain state for framework equality and saved snapshots 1`] = `
+exports[`filesystem snapshots > exposes sorted plain state for framework equality and saved snapshots 1`] = `
 {
   "entries": [
     {

@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`filesystem snapshots preserve physical kinds and save sorted changes > changed physical state 1`] = `
+exports[`filesystem snapshots > filesystem snapshots preserve physical kinds and save sorted changes > changed physical state 1`] = `
 {
   "entries": [
     {
@@ -75,7 +75,7 @@ exports[`filesystem snapshots preserve physical kinds and save sorted changes > 
 }
 `;
 
-exports[`filesystem snapshots preserve physical kinds and save sorted changes > initial physical state 1`] = `
+exports[`filesystem snapshots > filesystem snapshots preserve physical kinds and save sorted changes > initial physical state 1`] = `
 {
   "entries": [
     {
