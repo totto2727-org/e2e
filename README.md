@@ -35,6 +35,11 @@ Snapshots and terminals also require a caller-supplied static Linux driver.
 Follow [driver setup](./docs/driver.md) to build it for the container architecture and install it inside each environment scope.
 Command and file APIs do not require the driver.
 
+### Nix + unkernel-rs backend
+
+Caseyard also includes a daemonless NixOS EROFS + `unkernel-rs` backend (`unkernel/` and `@totto2727/caseyard/unkernel`) that caches built EROFS images and warmed-up live RAM snapshots (`.ukram`) by deterministic input hash, clones a clean guest per test case, and executes commands as non-root `user` in `/home/user` with passwordless `sudo`.
+Its language-independent cache, cloning, and lifecycle contract is specified in [unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl).
+
 ## Purpose and boundaries
 
 Keep application workflows and assertions in your tests.

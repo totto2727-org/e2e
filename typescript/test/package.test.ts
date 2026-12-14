@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, test } from '@effect/vitest'
 import * as cli from '@totto2727/caseyard'
+import * as unkernel from '@totto2727/caseyard/unkernel'
 // oxlint-disable-next-line rules/require-effect-vitest -- Vitest requires importing vi directly from 'vitest' to resolve its mocks API.
 import { vi } from 'vitest'
 
@@ -19,6 +20,15 @@ describe('published package entrypoints', () => {
     expect(cli.withEnvironment).toBeTypeOf('function')
     expect(cli.withTerminal).toBeTypeOf('function')
     expect(cli.installDriver).toBeTypeOf('function')
+  })
+
+  test('built package exposes the unkernel entrypoint helpers', () => {
+    expect(new Set(Object.keys(unkernel))).toStrictEqual(
+      new Set(['closeUnkernelHosts', 'prepareUnkernelImage', 'withUnkernelEnvironment']),
+    )
+    expect(unkernel.withUnkernelEnvironment).toBeTypeOf('function')
+    expect(unkernel.prepareUnkernelImage).toBeTypeOf('function')
+    expect(unkernel.closeUnkernelHosts).toBeTypeOf('function')
   })
 
   test.each(['@totto2727/caseyard/vitest', '@totto2727/caseyard/runner'])('does not export %s', (path) => {

@@ -13,7 +13,10 @@ For installation, public API behavior, and consumer requirements, use the [root 
 | `haskell/src/`, `haskell/test/`, `haskell/e2e/`  | Haskell library, native Hspec specs, and Docker Hspec specs.         |
 | `typescript/src/`, `typescript/test/`            | TypeScript library and native, package, and Docker Vitest projects.  |
 | `rust/src/`, `rust/tests/`                       | Rust library and native or ignored Docker tests.                     |
+| `unkernel/src/`, `unkernel/tests/`               | Rust `unkernel-rs` NixOS EROFS + `.ukram` backend and host daemon.   |
 | `fixtures/cli/Dockerfile`                        | Shared Linux application image for acceptance tests.                 |
+| `fixtures/nixos/`                                | Minimal `aarch64-linux` NixOS EROFS flake and builder script.        |
+| `docs/specs/unkernel-backend.fsl`                | FSL 5 formal specification of the Nix + `unkernel-rs` backend.       |
 | `.agents/skills/cli-e2e/references/example/`     | Equivalent public-API consumer examples and their sibling documents. |
 
 ## Documentation ownership

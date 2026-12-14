@@ -1,0 +1,203 @@
+fsl 5
+
+// Formal specification of Caseyard's language-independent Nix + unkernel-rs backend:
+// - Hash-keyed EROFS & live RAM snapshot (.ukram) cache reuse
+// - Clean per-case VM cloning and cross-case state isolation
+// - Default non-root user + /home/user execution with explicit passwordless sudo
+// - Scoped lifecycle, cancellation, and Caseyard command/file result separation
+
+spec CaseyardUnkernelBackend {
+  type ImageKey = 0..1
+  type VmId = 0..1
+  type BuildCount = 0..2
+  type HitCount = 0..4
+
+  enum VmState { Free, Running, Cancelled, Closed }
+  enum UserRole { NonRootUser, RootViaSudo }
+  enum LastOutcome { None, AppExit, InfraError }
+
+  state {
+    erofs_cached: Map<ImageKey, Bool>,
+    snap_cached: Map<ImageKey, Bool>,
+    erofs_builds: Map<ImageKey, BuildCount>,
+    snap_builds: Map<ImageKey, BuildCount>,
+    cache_hits: HitCount = 0,
+
+    vm_state: Map<VmId, VmState>,
+    vm_key: Map<VmId, ImageKey>,
+    vm_dirty: Map<VmId, Bool>,
+    vm_default_user: Map<VmId, UserRole>,
+    vm_default_home: Map<VmId, Bool>,
+    vm_exec_active: Map<VmId, Bool>,
+    vm_last_outcome: Map<VmId, LastOutcome>
+  }
+
+  init {
+    forall k: ImageKey {
+      erofs_cached[k] = false
+      snap_cached[k] = false
+      erofs_builds[k] = 0
+      snap_builds[k] = 0
+    }
+    forall v: VmId {
+      vm_state[v] = Free
+      vm_key[v] = 0
+      vm_dirty[v] = false
+      vm_default_user[v] = NonRootUser
+      vm_default_home[v] = true
+      vm_exec_active[v] = false
+      vm_last_outcome[v] = None
+    }
+  }
+
+  // Build NixOS EROFS image on cache miss for deterministic flake/input hash k.
+  action build_erofs(k: ImageKey) {
+    requires not erofs_cached[k]
+    requires erofs_builds[k] < 2
+    erofs_cached[k] = true
+    erofs_builds[k] = erofs_builds[k] + 1
+    ensures erofs_cached[k]
+    ensures erofs_builds[k] == old(erofs_builds[k]) + 1
+  }
+
+  // Boot warmup VM from cached EROFS, verify non-root readiness, capture & persist .ukram.
+  action build_warm_snapshot(k: ImageKey) {
+    requires erofs_cached[k]
+    requires not snap_cached[k]
+    requires snap_builds[k] < 2
+    snap_cached[k] = true
+    snap_builds[k] = snap_builds[k] + 1
+    ensures snap_cached[k]
+    ensures snap_builds[k] == old(snap_builds[k]) + 1
+  }
+
+  // Prepare an already-cached image key: must reuse both EROFS and .ukram without rebuilding.
+  action prepare_cache_hit(k: ImageKey) {
+    requires erofs_cached[k]
+    requires snap_cached[k]
+    requires cache_hits < 4
+    cache_hits = cache_hits + 1
+    ensures erofs_builds[k] == old(erofs_builds[k])
+    ensures snap_builds[k] == old(snap_builds[k])
+  }
+
+  // Clone a fresh, isolated guest VM from the cached .ukram RAM snapshot.
+  action clone_vm(v: VmId, k: ImageKey) {
+    requires vm_state[v] == Free or vm_state[v] == Closed
+    requires erofs_cached[k]
+    requires snap_cached[k]
+    vm_state[v] = Running
+    vm_key[v] = k
+    vm_dirty[v] = false
+    vm_default_user[v] = NonRootUser
+    vm_default_home[v] = true
+    vm_exec_active[v] = false
+    vm_last_outcome[v] = None
+    ensures vm_state[v] == Running
+    ensures not vm_dirty[v]
+    ensures vm_default_user[v] == NonRootUser
+    ensures vm_default_home[v]
+  }
+
+  // Start a command in a running VM (no implicit shell; default non-root user + /home/user).
+  action start_exec(v: VmId) {
+    requires vm_state[v] == Running
+    requires not vm_exec_active[v]
+    vm_exec_active[v] = true
+    ensures vm_exec_active[v]
+  }
+
+  // Complete an active command normally (exit 0 or nonzero application exit -> AppExit result).
+  action finish_exec_app_exit(v: VmId) {
+    requires vm_state[v] == Running
+    requires vm_exec_active[v]
+    vm_exec_active[v] = false
+    vm_last_outcome[v] = AppExit
+    ensures not vm_exec_active[v]
+    ensures vm_last_outcome[v] == AppExit
+  }
+
+  // Mutate guest filesystem (write_file or command side effect); strictly isolated to VM v.
+  action mutate_vm_fs(v: VmId) {
+    requires vm_state[v] == Running
+    vm_dirty[v] = true
+    ensures vm_dirty[v]
+    ensures forall other: VmId { other == v or vm_dirty[other] == old(vm_dirty[other]) }
+  }
+
+  // Cancel scope via AbortSignal or deadline: aborts active command as InfraError (no exit code).
+  action cancel_vm(v: VmId) {
+    requires vm_state[v] == Running
+    vm_state[v] = Cancelled
+    if (vm_exec_active[v]) {
+      vm_exec_active[v] = false
+      vm_last_outcome[v] = InfraError
+    }
+    ensures vm_state[v] == Cancelled
+    ensures not vm_exec_active[v]
+  }
+
+  // Scope teardown: shut down and release cloned VM (works from Running or Cancelled).
+  action close_vm(v: VmId) {
+    requires vm_state[v] == Running or vm_state[v] == Cancelled
+    vm_state[v] = Closed
+    vm_exec_active[v] = false
+    vm_dirty[v] = false
+    ensures vm_state[v] == Closed
+    ensures not vm_exec_active[v]
+    ensures not vm_dirty[v]
+  }
+
+  // Safety invariants
+  invariant SnapshotRequiresErofs {
+    forall k: ImageKey { snap_cached[k] => erofs_cached[k] }
+  }
+
+  invariant DeterministicSingleBuildPerHash {
+    forall k: ImageKey { erofs_builds[k] <= 1 and snap_builds[k] <= 1 }
+  }
+
+  invariant CacheFlagMatchesBuildCount {
+    forall k: ImageKey {
+      (erofs_cached[k] == (erofs_builds[k] == 1)) and (snap_cached[k] == (snap_builds[k] == 1))
+    }
+  }
+
+  invariant RunningVmUsesCachedSnapshot {
+    forall v: VmId { vm_state[v] == Running => (erofs_cached[vm_key[v]] and snap_cached[vm_key[v]]) }
+  }
+
+  invariant DefaultUserIsAlwaysNonRootInHome {
+    forall v: VmId { vm_state[v] == Running => (vm_default_user[v] == NonRootUser and vm_default_home[v]) }
+  }
+
+  invariant NonRunningVmHasNoActiveExec {
+    forall v: VmId { vm_state[v] != Running => not vm_exec_active[v] }
+  }
+
+  invariant ClosedOrFreeVmIsClean {
+    forall v: VmId { (vm_state[v] == Free or vm_state[v] == Closed) => not vm_dirty[v] }
+  }
+
+  // Two-state safety: a cancelled VM never re-enters Running without closing and re-cloning cleanly.
+  trans CancelledNeverExecutesDirectly {
+    forall v: VmId { old(vm_state[v]) == Cancelled => vm_state[v] != Running }
+  }
+
+  // Reachability witnesses (prevent vacuous specs)
+  reachable CacheHitAfterWarmup {
+    cache_hits > 0 and erofs_builds[0] == 1 and snap_builds[0] == 1
+  }
+
+  reachable IsolatedSiblingClones {
+    vm_state[0] == Running and vm_state[1] == Running and vm_dirty[0] and not vm_dirty[1]
+  }
+
+  reachable CancelledCommandProducesInfraError {
+    vm_state[0] == Cancelled and vm_last_outcome[0] == InfraError and not vm_exec_active[0]
+  }
+
+  reachable CleanRecloneAfterClose {
+    vm_state[0] == Running and not vm_dirty[0] and vm_last_outcome[0] == None and cache_hits > 0
+  }
+}

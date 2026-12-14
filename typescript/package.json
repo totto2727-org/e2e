@@ -17,6 +17,10 @@
     ".": {
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
+    },
+    "./unkernel": {
+      "types": "./dist/unkernel.d.mts",
+      "import": "./dist/unkernel.mjs"
     }
   },
   "publishConfig": {

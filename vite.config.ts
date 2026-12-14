@@ -28,7 +28,7 @@ export default defineConfig({
         command: '',
         dependsOn: ['check:vp', 'check:nixfmt'],
       },
-      'check:nixfmt': { cache: true, command: 'nixfmt --check flake.nix' },
+      'check:nixfmt': { cache: true, command: 'nixfmt --check flake.nix fixtures/nixos/flake.nix' },
       'check:vp': {
         cache: true,
         command: 'vp check',
@@ -44,7 +44,7 @@ export default defineConfig({
         command: '',
         dependsOn: ['fix:vp', 'fix:nixfmt'],
       },
-      'fix:nixfmt': { cache: true, command: 'nixfmt flake.nix' },
+      'fix:nixfmt': { cache: true, command: 'nixfmt flake.nix fixtures/nixos/flake.nix' },
       'fix:vp': { cache: true, command: 'vp check --fix', dependsOn: ['@totto2727/caseyard#fix'] },
       pree2e: {
         cache: false,

@@ -4,11 +4,13 @@ import { GenericContainer, PullPolicy, log } from 'testcontainers'
 import type { StartedTestContainer } from 'testcontainers'
 
 import { untilCancelled } from './cancellation.ts'
-import { EnvironmentCompletedError } from './environment-completed-error.ts'
-import { DockerEnvironment } from './environment.ts'
+import { DockerEnvironment } from './docker-environment.ts'
 import type { Environment } from './environment.ts'
 import { dockerFailure, scopeResult } from './errors.ts'
 import type { ScopeOutcome } from './errors.ts'
+import { budget } from './scope.ts'
+
+export { DeadlineError } from './scope.ts'
 
 const randomOwner = SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
   // oxlint-disable-next-line rules/no-effect-provide -- Container startup is a synchronous boundary providing WebCrypto randomness for ownership labels.
@@ -18,37 +20,6 @@ const randomOwner = SecureRandom.SecureRandom.use((random) => random.uuidV4()).p
 const cleanupTimeoutMs = 30_000
 const startupTimeoutMs = 60_000
 const environmentTimeoutMs = 60_000
-
-// oxlint-disable-next-line rules/require-tagged-error -- The public deadline error is a native Error subclass with a zero-argument constructor.
-export class DeadlineError extends Error {
-  public constructor() {
-    super('Environment deadline exceeded')
-    this.name = 'DeadlineError'
-  }
-}
-
-const budget = (milliseconds: number, parent?: AbortSignal): { signal: AbortSignal; close: () => void } => {
-  const controller = new AbortController()
-  const timer = setTimeout(() => {
-    controller.abort(new DeadlineError())
-  }, milliseconds)
-  const cancel = (): void => {
-    controller.abort(parent?.reason)
-  }
-  if (parent?.aborted === true) {
-    cancel()
-  } else {
-    parent?.addEventListener('abort', cancel, { once: true })
-  }
-  return {
-    close() {
-      clearTimeout(timer)
-      parent?.removeEventListener('abort', cancel)
-      controller.abort(new EnvironmentCompletedError({ message: 'Environment completed' }))
-    },
-    signal: controller.signal,
-  }
-}
 
 const stop = async (container: StartedTestContainer): Promise<void> => {
   const cleanup = budget(cleanupTimeoutMs)

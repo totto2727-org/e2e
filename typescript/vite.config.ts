@@ -10,7 +10,7 @@ export default defineConfig({
   pack: {
     clean: true,
     dts: true,
-    entry: { index: 'src/caseyard.ts' },
+    entry: { index: 'src/caseyard.ts', unkernel: 'src/unkernel.ts' },
     format: ['esm'],
     platform: 'node',
   },
@@ -23,6 +23,11 @@ export default defineConfig({
       check: { cache: true, command: 'vp check', dependsOn: ['build'] },
       ci: { command: '', dependsOn: ['check', 'test'] },
       e2e: { cache: false, command: 'vp test run --project docker', dependsOn: ['build'] },
+      'e2e:unkernel': {
+        cache: false,
+        command: 'vp test run --project unkernel',
+        dependsOn: ['build', '@totto2727/caseyard-go#build:driver', '@totto2727/caseyard-unkernel#build:release'],
+      },
       // Generate the shared public declarations before fixers start writing sources.
       fix: { cache: true, command: 'vp check --fix', dependsOn: ['build'] },
       test: { command: '', dependsOn: ['test:vitest', 'test:vitest-package'] },
@@ -38,11 +43,17 @@ export default defineConfig({
     project: ['native'],
     projects: [
       {
-        resolve: { alias: { '@totto2727/caseyard': `${import.meta.dirname}/src/caseyard.ts` } },
+        resolve: {
+          alias: [
+            { find: '@totto2727/caseyard/unkernel', replacement: `${import.meta.dirname}/src/unkernel.ts` },
+            { find: '@totto2727/caseyard', replacement: `${import.meta.dirname}/src/caseyard.ts` },
+          ],
+        },
         test: { include: ['test/native-*.test.ts'], name: 'native', setupFiles: ['test/native-backend.ts'] },
       },
       { test: { include: ['test/package.test.ts'], name: 'package' } },
       { test: { include: ['test/docker*.test.ts'], name: 'docker', testTimeout: 125_000 } },
+      { test: { include: ['test/unkernel.test.ts'], name: 'unkernel', testTimeout: 125_000 } },
     ],
   },
 })
