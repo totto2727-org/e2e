@@ -139,12 +139,14 @@ class UnkernelEnvironment extends GuestEnvironment {
 /**
  * Build or reuse the cached NixOS EROFS image and warmed-up `.ukram` live RAM snapshot.
  *
- * @param {UnkernelOptions} options Image source (`flakeDir` or `distroFile`), cache directory, and VM parameters.
+ * Defaults to the pinned `totto2727-org/unkernel-nixos` `nixos-kw-init-slim` image.
+ *
+ * @param {UnkernelOptions} [options] Optional image source (`flakeRef`, `flakeDir`, or `distroFile`), cache directory, and VM parameters.
  * @returns {Promise<PreparedUnkernelImage>} Cache hashes, artifact paths, and hit flags.
  */
-export const prepareUnkernelImage = async (options: UnkernelOptions): Promise<PreparedUnkernelImage> => {
+export const prepareUnkernelImage = async (options?: UnkernelOptions): Promise<PreparedUnkernelImage> => {
   const normalized = normalizeHostOptions(options)
-  return runPrepareHost(normalized, options.signal)
+  return runPrepareHost(normalized, options?.signal)
 }
 
 /**
@@ -177,19 +179,20 @@ const closeScopeVm = async <T>(lifecycle: UnkernelScope<T>): Promise<void> => {
  * Run caller-owned test code in a fresh Linux guest cloned from a cached `unkernel-rs`
  * live RAM snapshot (`.ukram`) built from a NixOS EROFS image.
  *
+ * Defaults to the pinned `totto2727-org/unkernel-nixos` `nixos-kw-init-slim` image.
  * Commands and file transfers default to the non-root `user` account in `/home/user`
  * with passwordless `sudo` available when privileged actions are needed.
  *
  * @param {(environment: Environment) => Promise<T>} action Callback that uses the cloned guest.
- * @param {UnkernelOptions} options Image source (`flakeDir` or `distroFile`), cache settings, VM parameters, and cancellation signal.
+ * @param {UnkernelOptions} [options] Optional image source (`flakeRef`, `flakeDir`, or `distroFile`), cache settings, VM parameters, and cancellation signal.
  * @returns {Promise<T>} Callback result after VM teardown.
  */
 export const withUnkernelEnvironment = async <T>(
   action: (environment: Environment) => Promise<T>,
-  options: UnkernelOptions,
+  options?: UnkernelOptions,
 ): Promise<T> => {
   const normalized = normalizeHostOptions(options)
-  const execution = budget(environmentTimeoutMs, options.signal)
+  const execution = budget(environmentTimeoutMs, options?.signal)
   const lifecycle: UnkernelScope<T> = { errors: [] }
   try {
     execution.signal.throwIfAborted()

@@ -1,6 +1,9 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use caseyard_unkernel::cache::{ImageSource, PrepareOptions, default_cache_dir, prepare_image};
+use caseyard_unkernel::cache::{
+    DEFAULT_FLAKE_ATTR, DEFAULT_FLAKE_REF, ImageSource, PrepareOptions, default_cache_dir,
+    prepare_image,
+};
 use caseyard_unkernel::error::Error;
 use caseyard_unkernel::protocol::{HostRequest, HostResponse, ReadyMessage};
 use caseyard_unkernel::runtime::UnkernelRuntime;
@@ -28,15 +31,19 @@ struct Cli {
 
 #[derive(Args, Debug, Clone)]
 struct CommonArgs {
-    /// Directory containing flake.nix / flake.lock for building the NixOS EROFS image
+    /// Remote or pinned Nix flake reference (default: pinned totto2727-org/unkernel-nixos v0.2.1)
+    #[arg(long)]
+    flake_ref: Option<String>,
+
+    /// Local directory containing flake.nix / flake.lock for building the NixOS EROFS image
     #[arg(long)]
     flake_dir: Option<PathBuf>,
 
-    /// Flake package attribute to build (default: "default")
-    #[arg(long, default_value = "default")]
+    /// Flake package attribute to build (default: "nixos-kw-init-slim")
+    #[arg(long, default_value = DEFAULT_FLAKE_ATTR)]
     flake_attr: String,
 
-    /// Prebuilt local .erofs distro image (alternative to --flake-dir)
+    /// Prebuilt local .erofs distro image (alternative to --flake-ref / --flake-dir)
     #[arg(long)]
     distro_file: Option<PathBuf>,
 
@@ -71,20 +78,23 @@ struct CommonArgs {
 
 impl CommonArgs {
     fn to_prepare_options(&self) -> Result<PrepareOptions, Error> {
-        let source = match (&self.flake_dir, &self.distro_file) {
-            (Some(_), Some(_)) => {
-                return Err(Error::InvalidInput(
-                    "specify either --flake-dir or --distro-file, not both".into(),
-                ));
-            }
-            (Some(dir), None) => ImageSource::Flake {
+        let source = match (&self.flake_ref, &self.flake_dir, &self.distro_file) {
+            (None, None, None) => ImageSource::FlakeRef {
+                flake_ref: DEFAULT_FLAKE_REF.to_string(),
+                attr: self.flake_attr.clone(),
+            },
+            (Some(flake_ref), None, None) => ImageSource::FlakeRef {
+                flake_ref: flake_ref.clone(),
+                attr: self.flake_attr.clone(),
+            },
+            (None, Some(dir), None) => ImageSource::Flake {
                 dir: dir.clone(),
                 attr: self.flake_attr.clone(),
             },
-            (None, Some(file)) => ImageSource::DistroFile(file.clone()),
-            (None, None) => {
+            (None, None, Some(file)) => ImageSource::DistroFile(file.clone()),
+            _ => {
                 return Err(Error::InvalidInput(
-                    "one of --flake-dir or --distro-file is required".into(),
+                    "specify at most one of --flake-ref, --flake-dir, or --distro-file".into(),
                 ));
             }
         };

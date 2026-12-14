@@ -6,8 +6,9 @@ pub mod protocol;
 pub mod runtime;
 
 pub use cache::{
-    ImageSource, PrepareOptions, PreparedImage, default_cache_dir, hash_file, hash_flake_inputs,
-    hash_snapshot_key, prepare_image,
+    DEFAULT_FLAKE_ATTR, DEFAULT_FLAKE_REF, ImageSource, PrepareOptions, PreparedImage,
+    default_cache_dir, hash_file, hash_flake_inputs, hash_flake_ref, hash_snapshot_key,
+    prepare_image,
 };
 pub use error::Error;
 pub use runtime::{

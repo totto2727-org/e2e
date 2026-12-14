@@ -17,13 +17,16 @@ const mockFlakeDir = '/tmp/caseyard-mock-flake'
 const cancelDelayMs = 20
 
 describe('unkernel option validation and cancellation', () => {
-  test('requires flakeDir or distroFile and rejects mutually exclusive sources', async () => {
+  test('rejects mutually exclusive flakeRef, flakeDir, and distroFile sources', async () => {
     const action = vi.fn<() => Promise<void>>()
-    await expect(withUnkernelEnvironment(action, { flakeAttr: 'default' })).rejects.toThrow(
-      'Specify either flakeDir or distroFile',
-    )
     await expect(
       withUnkernelEnvironment(action, { distroFile: '/tmp/a.erofs', flakeDir: mockFlakeDir }),
+    ).rejects.toThrow('Specify at most one of flakeRef, flakeDir, or distroFile')
+    await expect(
+      withUnkernelEnvironment(action, {
+        flakeDir: mockFlakeDir,
+        flakeRef: 'github:totto2727-org/unkernel-nixos/v0.2.0',
+      }),
     ).rejects.toBeInstanceOf(TypeError)
     expect(action).not.toHaveBeenCalled()
   })

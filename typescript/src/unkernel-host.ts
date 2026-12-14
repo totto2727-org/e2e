@@ -14,7 +14,8 @@ const defaultMemoryMiB = 128
 const defaultCpus = 1
 const defaultUser = 'user'
 const defaultHomeDir = '/home/user'
-const defaultFlakeAttr = 'default'
+const defaultFlakeRef = 'github:totto2727-org/unkernel-nixos/a42037596628c8487d413bf12d46b7b68cbb2034'
+const defaultFlakeAttr = 'nixos-kw-init-slim'
 const defaultHostBinary = 'caseyard-unkernel'
 const defaultPoolSize = 0
 const minMemoryMiB = 48
@@ -32,6 +33,7 @@ const maxStderrChars = 16_384
 const exitCodeOk = 0
 
 export interface UnkernelHostOptions {
+  flakeRef?: string
   flakeDir?: string
   flakeAttr?: string
   distroFile?: string
@@ -56,6 +58,7 @@ export interface PreparedUnkernelImage {
 }
 
 export interface NormalizedHostOptions {
+  flakeRef: string | undefined
   flakeDir: string | undefined
   flakeAttr: string
   distroFile: string | undefined
@@ -101,28 +104,30 @@ const validateIntRange = (value: number, bounds: { max: number; min: number; nam
 
 const resolveImageSource = (
   options?: UnkernelHostOptions,
-): { distroFile: string | undefined; flakeDir: string | undefined } => {
+): { distroFile: string | undefined; flakeDir: string | undefined; flakeRef: string | undefined } => {
+  const flakeRef = optionalStringOption(options?.flakeRef, 'flakeRef')
   const distroFile = optionalPathOption(options?.distroFile, 'distroFile')
   const flakeDir = optionalPathOption(options?.flakeDir, 'flakeDir')
-  if (Predicate.isString(distroFile) && Predicate.isString(flakeDir)) {
-    // oxlint-disable-next-line rules/require-tagged-error -- Public option validation rejects mutually exclusive options with TypeError.
-    throw new TypeError('Specify either flakeDir or distroFile, not both')
+  const selected = [flakeRef, distroFile, flakeDir].filter((value) => Predicate.isString(value))
+  if (selected.length > requestIdStep) {
+    // oxlint-disable-next-line rules/require-tagged-error -- Public option validation rejects mutually exclusive image sources with TypeError.
+    throw new TypeError('Specify at most one of flakeRef, flakeDir, or distroFile')
   }
-  if (!Predicate.isString(distroFile) && !Predicate.isString(flakeDir)) {
-    // oxlint-disable-next-line rules/require-tagged-error -- Public option validation requires an explicit image source.
-    throw new TypeError('Specify either flakeDir or distroFile')
+  if (!selected.length) {
+    return { distroFile: undefined, flakeDir: undefined, flakeRef: defaultFlakeRef }
   }
-  return { distroFile, flakeDir }
+  return { distroFile, flakeDir, flakeRef }
 }
 
 export const normalizeHostOptions = (options?: UnkernelHostOptions): NormalizedHostOptions => {
-  const { distroFile, flakeDir } = resolveImageSource(options)
+  const { distroFile, flakeDir, flakeRef } = resolveImageSource(options)
   return {
     cacheDir: optionalPathOption(options?.cacheDir, 'cacheDir'),
     cpus: validateIntRange(options?.cpus ?? defaultCpus, { max: maxCpus, min: minCpus, name: 'cpus' }),
     distroFile,
     flakeAttr: optionalStringOption(options?.flakeAttr, 'flakeAttr') ?? defaultFlakeAttr,
     flakeDir,
+    flakeRef,
     homeDir: optionalStringOption(options?.homeDir, 'homeDir') ?? defaultHomeDir,
     hostBinary: optionalStringOption(options?.hostBinary, 'hostBinary') ?? defaultHostBinary,
     memoryMiB: validateIntRange(options?.memoryMiB ?? defaultMemoryMiB, {
@@ -152,6 +157,9 @@ const buildCommonCliArgs = (options: NormalizedHostOptions): string[] => {
     '--home',
     options.homeDir,
   ]
+  if (Predicate.isString(options.flakeRef)) {
+    args.push('--flake-ref', options.flakeRef, '--flake-attr', options.flakeAttr)
+  }
   if (Predicate.isString(options.flakeDir)) {
     args.push('--flake-dir', options.flakeDir, '--flake-attr', options.flakeAttr)
   }

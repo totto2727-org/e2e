@@ -10,10 +10,8 @@ import { ExecutionError, installDriver, withTerminal } from '@totto2727/caseyard
 import { closeUnkernelHosts, prepareUnkernelImage, withUnkernelEnvironment } from '@totto2727/caseyard/unkernel'
 
 const empty = { exitCode: 0, stderr: '', stdout: '' }
-const flakeDir = nodePath.resolve(import.meta.dirname, '../../fixtures/nixos')
 const hostBinary = nodePath.resolve(import.meta.dirname, '../../unkernel/target/release/caseyard-unkernel')
-const flakeAttr = 'nixos-erofs-fast'
-const baseOptions = { flakeAttr, flakeDir, hostBinary }
+const baseOptions = { hostBinary }
 const cancellationBudgetMs = 5000
 const pollTimeoutMs = 10_000
 
@@ -49,9 +47,20 @@ describe('unkernel-rs user-based execution and isolation', () => {
     expect.hasAssertions()
     await withUnkernelEnvironment(
       async (env) => {
-        await expect(env.run({ args: ['id', '-un'] })).resolves.toStrictEqual({ ...empty, stdout: 'user\n' })
-        await expect(env.run({ args: ['pwd', '-P'] })).resolves.toStrictEqual({ ...empty, stdout: '/home/user\n' })
-        await expect(env.run({ args: ['sudo', '-n', 'id', '-u'] })).resolves.toStrictEqual({ ...empty, stdout: '0\n' })
+        await expect(
+          Promise.all([
+            env.run({ args: ['id', '-un'] }),
+            env.run({ args: ['pwd', '-P'] }),
+            env.run({ args: ['sudo', '-n', 'id', '-u'] }),
+          ]),
+        ).resolves.toStrictEqual([
+          { ...empty, stdout: 'user\n' },
+          { ...empty, stdout: '/home/user\n' },
+          { ...empty, stdout: '0\n' },
+        ])
+        const nixVersion = await env.run({ args: ['nix', '--version'] })
+        expect(nixVersion).toMatchObject({ exitCode: 0, stderr: '' })
+        expect(nixVersion.stdout).toMatch(/^nix \(Nix\) /u)
 
         const workingDir = '/home/user/caseyard work'
         await expect(env.run({ args: ['mkdir', workingDir] })).resolves.toStrictEqual(empty)

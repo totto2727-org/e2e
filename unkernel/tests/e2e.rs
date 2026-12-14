@@ -1,10 +1,5 @@
 use caseyard_unkernel::{Command, PathKind, PrepareOptions, UnkernelRuntime, prepare_image};
-use std::path::PathBuf;
 use tempfile::tempdir;
-
-fn nixos_fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/nixos")
-}
 
 #[test]
 #[ignore = "requires Nix and unkernel-rs runtime"]
@@ -14,7 +9,8 @@ fn nix_erofs_hash_cache_snapshot_cloning_and_user_contract() {
         panic!("tempdir");
     };
 
-    let mut opts = PrepareOptions::from_flake(nixos_fixture_dir(), "nixos-erofs-fast");
+    // Uses the default pinned totto2727-org/unkernel-nixos#nixos-kw-init-slim image.
+    let mut opts = PrepareOptions::default_nixos();
     opts.cache_dir = cache.path().to_path_buf();
 
     // First prepare: cache miss for both EROFS and .ukram snapshot.
@@ -43,6 +39,14 @@ fn nix_erofs_hash_cache_snapshot_cloning_and_user_contract() {
         panic!("runtime prepare failed: {:?}", runtime.err());
     };
 
+    // Measure live RAM snapshot restore latency explicitly.
+    let clone_probe = runtime.clone_vm();
+    let Ok((probe_vm, restore_ms)) = clone_probe else {
+        panic!("clone_vm failed: {:?}", clone_probe.err());
+    };
+    eprintln!("[caseyard-unkernel] nixos-kw-init-slim RamSnapshot restore: {restore_ms} ms");
+    probe_vm.shutdown();
+
     let first_case = runtime.with_environment(|env| -> Result<(), caseyard_unkernel::Error> {
         let who = env.run(&Command::new(["id", "-un"]))?;
         assert_eq!(who.exit_code, 0);
@@ -55,6 +59,16 @@ fn nix_erofs_hash_cache_snapshot_cloning_and_user_contract() {
         let sudo = env.run(&Command::new(["sudo", "-n", "id", "-u"]))?;
         assert_eq!(sudo.exit_code, 0);
         assert_eq!(sudo.stdout, b"0\n");
+
+        let nix_ver = env.run(&Command::new(["nix", "--version"]))?;
+        assert_eq!(
+            nix_ver.exit_code,
+            0,
+            "nix --version failed: stdout={:?} stderr={:?}",
+            String::from_utf8_lossy(&nix_ver.stdout),
+            String::from_utf8_lossy(&nix_ver.stderr)
+        );
+        assert!(String::from_utf8_lossy(&nix_ver.stdout).starts_with("nix (Nix)"));
 
         let bytes = vec![0_u8, 255, 10, 13, 1];
         env.write_file("/home/user/binary.dat", &bytes)?;

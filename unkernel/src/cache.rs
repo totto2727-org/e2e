@@ -16,10 +16,19 @@ use unkernel_rs::{ExecOptions, Vm, VmConfig};
 const CACHE_SCHEMA_VERSION: &str = "caseyard-unkernel-v1";
 const READINESS_TIMEOUT_MS: u64 = 15_000;
 
+/// Default pinned public `unkernel-nixos` flake reference (`v0.2.1`).
+pub const DEFAULT_FLAKE_REF: &str =
+    "github:totto2727-org/unkernel-nixos/a42037596628c8487d413bf12d46b7b68cbb2034";
+
+/// Default `unkernel-nixos` package attribute (`kw-init` slim variant with `user`, `sudo`, and `nix`).
+pub const DEFAULT_FLAKE_ATTR: &str = "nixos-kw-init-slim";
+
 /// Source of the guest NixOS EROFS image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImageSource {
-    /// Build from a local Nix flake directory (e.g. `fixtures/nixos`) and output attribute.
+    /// Build from a remote or pinned Nix flake reference (e.g. `github:totto2727-org/unkernel-nixos/<rev>`).
+    FlakeRef { flake_ref: String, attr: String },
+    /// Build from a local Nix flake directory and output attribute.
     Flake { dir: PathBuf, attr: String },
     /// Use a prebuilt local `.erofs` image directly.
     DistroFile(PathBuf),
@@ -39,6 +48,29 @@ pub struct PrepareOptions {
 }
 
 impl PrepareOptions {
+    /// Use the default pinned `totto2727-org/unkernel-nixos` (`nixos-kw-init-slim`) image.
+    #[must_use]
+    pub fn default_nixos() -> Self {
+        Self::from_flake_ref(DEFAULT_FLAKE_REF, DEFAULT_FLAKE_ATTR)
+    }
+
+    #[must_use]
+    pub fn from_flake_ref(flake_ref: impl Into<String>, attr: impl Into<String>) -> Self {
+        Self {
+            source: ImageSource::FlakeRef {
+                flake_ref: flake_ref.into(),
+                attr: attr.into(),
+            },
+            cache_dir: default_cache_dir(),
+            memory_mib: 128,
+            cpus: 1,
+            default_user: "user".to_string(),
+            default_home: "/home/user".to_string(),
+            offline: false,
+            unkernel_cache_dir: None,
+        }
+    }
+
     #[must_use]
     pub fn from_flake(dir: impl Into<PathBuf>, attr: impl Into<String>) -> Self {
         Self {
@@ -90,6 +122,10 @@ impl PrepareOptions {
         validate_nonempty_str(&self.default_user, "default_user")?;
         validate_nonempty_str(&self.default_home, "default_home")?;
         match &self.source {
+            ImageSource::FlakeRef { flake_ref, attr } => {
+                validate_nonempty_str(flake_ref, "flake ref")?;
+                validate_nonempty_str(attr, "flake attr")?;
+            }
             ImageSource::Flake { dir, attr } => {
                 if dir.as_os_str().is_empty() {
                     return Err(Error::InvalidInput("flake dir must not be empty".into()));
@@ -150,6 +186,22 @@ pub fn default_cache_dir() -> PathBuf {
         return PathBuf::from(home).join(".cache").join("caseyard-unkernel");
     }
     std::env::temp_dir().join("caseyard-unkernel")
+}
+
+/// Compute a deterministic SHA-256 hash for a remote/pinned Nix flake reference and attribute.
+#[must_use]
+pub fn hash_flake_ref(flake_ref: &str, attr: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(CACHE_SCHEMA_VERSION.as_bytes());
+    hasher.update(b"\0flake-ref\0");
+    hasher.update(std::env::consts::ARCH.as_bytes());
+    hasher.update(b"-");
+    hasher.update(std::env::consts::OS.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(flake_ref.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(attr.as_bytes());
+    hex_encode(&hasher.finalize())
 }
 
 /// Compute a deterministic SHA-256 hash of a Nix flake directory (`flake.nix`, `flake.lock`,
@@ -251,6 +303,26 @@ pub fn prepare_image(opts: &PrepareOptions) -> Result<PreparedImage, Error> {
     opts.validate()?;
 
     let (erofs_hash, erofs_path, erofs_cache_hit) = match &opts.source {
+        ImageSource::FlakeRef { flake_ref, attr } => {
+            let hash = hash_flake_ref(flake_ref, attr);
+            let cached_path = opts
+                .cache_dir
+                .join("images")
+                .join(&hash)
+                .join("nixos.erofs");
+            if cached_path.is_file() {
+                (hash, cached_path, true)
+            } else {
+                let _lock = acquire_lock(&opts.cache_dir, &format!("erofs-{hash}"))?;
+                if cached_path.is_file() {
+                    (hash, cached_path, true)
+                } else {
+                    let installable = format!("{flake_ref}#{attr}");
+                    build_installable_erofs(&installable, &cached_path, opts.offline)?;
+                    (hash, cached_path, false)
+                }
+            }
+        }
         ImageSource::Flake { dir, attr } => {
             let hash = hash_flake_inputs(dir, attr)?;
             let cached_path = opts
@@ -329,6 +401,14 @@ fn build_flake_erofs(
 ) -> Result<(), Error> {
     let canonical = fs::canonicalize(dir)?;
     let installable = format!("path:{}#{attr}", canonical.display());
+    build_installable_erofs(&installable, target_path, offline)
+}
+
+fn build_installable_erofs(
+    installable: &str,
+    target_path: &Path,
+    offline: bool,
+) -> Result<(), Error> {
     let mut cmd = Command::new("nix");
     cmd.args([
         "build",
@@ -339,7 +419,7 @@ fn build_flake_erofs(
     if offline {
         cmd.arg("--offline");
     }
-    cmd.arg(&installable);
+    cmd.arg(installable);
     let output = cmd
         .output()
         .map_err(|err| Error::NixBuild(format!("failed to invoke nix build: {err}")))?;
