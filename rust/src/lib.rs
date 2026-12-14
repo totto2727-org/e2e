@@ -19,6 +19,11 @@ pub use terminal::{
 };
 mod snapshot;
 pub use snapshot::{FilesystemSnapshot, PathState};
+pub mod unkernel;
+pub use unkernel::{
+    PreparedUnkernelImage, UnkernelEnvironment, UnkernelOptions, prepare_unkernel_image,
+    with_unkernel_environment,
+};
 
 use futures_util::FutureExt;
 use std::{

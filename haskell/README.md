@@ -57,7 +57,7 @@ spec = do
 
 ## Values and operations
 
-`Test.CLI.E2E` is the only exposed module.
+`Test.CLI.E2E` provides the Docker backend and `Test.CLI.E2E.Unkernel` provides the NixOS + `unkernel-rs` backend.
 
 | Value or operation           | Haskell API                                                                      |
 | ---------------------------- | -------------------------------------------------------------------------------- |
@@ -176,6 +176,11 @@ See the shared [lifecycle, deadlines, and cancellation](../README.md#lifecycle-d
 > Use unencrypted TCP only with a trusted local endpoint.
 
 References: [Docker Engine API](https://docs.docker.com/reference/api/engine/), [http-client API](https://hackage.haskell.org/package/http-client/docs/Network-HTTP-Client.html).
+
+## Nix + unkernel-rs backend
+
+Import `Test.CLI.E2E.Unkernel` for `withUnkernelEnvironment`, `prepareUnkernelImage`, `defaultUnkernelOptions`, `unkernelRun`, `unkernelWriteFile`, `unkernelReadFile`, `unkernelPathKind`, and `unkernelReadSymlink`.
+It talks to `caseyard-unkernel` and defaults to pinned `totto2727-org/unkernel-nixos` `nixos-kw-init-slim` as non-root `user` in `/home/user` with passwordless `sudo` and `nix`.
 
 ## Development
 

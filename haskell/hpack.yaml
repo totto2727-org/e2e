@@ -26,12 +26,15 @@ dependencies:
   - http-client >=0.7.13 && <0.8
   - http-types >=0.12 && <0.13
   - network >=3.1 && <3.3
+  - process >=1.6 && <1.7
   - tar >=0.6 && <0.8
   - text >=2.0 && <2.2
 
 library:
   source-dirs: src
-  exposed-modules: Test.CLI.E2E
+  exposed-modules:
+    - Test.CLI.E2E
+    - Test.CLI.E2E.Unkernel
 
 tests:
   native:
@@ -49,9 +52,22 @@ tests:
     when:
       - condition: '!flag(docker-e2e)'
         buildable: false
+  unkernel-e2e:
+    main: Spec.hs
+    source-dirs: [unkernel-e2e, src]
+    build-tools: hspec-discover:hspec-discover >=2.10 && <2.12
+    dependencies: hspec >=2.10 && <2.12
+    ghc-options: -threaded
+    when:
+      - condition: '!flag(unkernel-e2e)'
+        buildable: false
 
 flags:
   docker-e2e:
     description: Enable explicit Docker acceptance tests
+    default: false
+    manual: true
+  unkernel-e2e:
+    description: Enable explicit unkernel-rs NixOS acceptance tests
     default: false
     manual: true

@@ -164,6 +164,11 @@ Methods below belong to `*cli.Terminal` unless specified otherwise.
 | Remote TLS connection           | Initial connection establishment follows the configured Testcontainers dialer.                                           |
 | Malformed output                | The Moby decoder can accept EOF inside an incomplete frame. Detection of malformed streams is not exhaustive.            |
 
+## Nix + unkernel-rs backend
+
+Use `cli.NewUnkernelEnvironment(t, cli.UnkernelOptions{})` (and `cli.PrepareUnkernelImage`) to run tests in cloned NixOS EROFS guests via `caseyard-unkernel` (defaulting to pinned `totto2727-org/unkernel-nixos` `nixos-kw-init-slim` as non-root `user` in `/home/user` with passwordless `sudo` and `nix`).
+It returns `*cli.Environment`, supporting `Run`, `WriteFile`, `ReadFile`, `PathKind`, `ReadSymlink`, `InstallDriver`, `Snapshot`, and `StartTerminal`.
+
 ## Development
 
 See [Go maintenance](../AGENTS.md#go).

@@ -9,8 +9,9 @@ fix:
 
 check:
     golangci-lint fmt --diff
-    golangci-lint run --build-tags=e2e ./...
+    golangci-lint run --build-tags=e2e,unkernel ./...
     go test -race -tags=e2e -run '^$' ./e2e
+    go test -race -tags=unkernel -run '^$' ./e2e
 
 build:
     go build ./...
@@ -36,5 +37,8 @@ e2e:
     test "$image_id" = "$(docker image inspect e2e-example:local --format '{{{{.Id}}')"
     remaining=$(docker ps --all --filter "ancestor=$image_id" --format '{{{{.ID}}')
     test -z "$remaining"
+
+e2e-unkernel:
+    go test -race -tags=unkernel -v -count=1 -timeout=5m ./e2e
 
 ci: check build test

@@ -3,7 +3,7 @@ default:
 
 # Use the root Nix shell before these recipes.
 check: generate
-    cabal build -fdocker-e2e lib:caseyard test:native test:docker-e2e
+    cabal build -fdocker-e2e -funkernel-e2e lib:caseyard test:native test:docker-e2e test:unkernel-e2e
     # No release maintainer is declared.
     cabal check --ignore=no-maintainer
 
@@ -16,6 +16,9 @@ test: generate
 # The caller must build e2e-example:local before this explicit task.
 e2e: generate
     cabal test -fdocker-e2e docker-e2e
+
+e2e-unkernel: generate
+    cabal test -funkernel-e2e unkernel-e2e
 
 ci: check build test
 

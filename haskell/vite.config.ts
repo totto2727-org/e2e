@@ -17,6 +17,11 @@ export default defineConfig({
       check: { cache, command: 'just check' },
       ci: { command: '', dependsOn: ['check', 'build', 'test'] },
       e2e: { cache: false, command: 'just e2e' },
+      'e2e:unkernel': {
+        cache: false,
+        command: 'just e2e-unkernel',
+        dependsOn: ['@totto2727/caseyard-unkernel#build:release'],
+      },
       test: {
         cache,
         command: 'just test',

@@ -22,6 +22,11 @@ flag docker-e2e
   manual: True
   default: False
 
+flag unkernel-e2e
+  description: Enable explicit unkernel-rs NixOS acceptance tests
+  manual: True
+  default: False
+
 library
   hs-source-dirs:
       src
@@ -36,11 +41,13 @@ library
     , http-client >=0.7.13 && <0.8
     , http-types ==0.12.*
     , network >=3.1 && <3.3
+    , process ==1.6.*
     , tar >=0.6 && <0.8
     , text >=2.0 && <2.2
   default-language: Haskell2010
   exposed-modules:
       Test.CLI.E2E
+      Test.CLI.E2E.Unkernel
   other-modules:
       Test.CLI.E2E.Internal
       Test.CLI.E2E.Terminal
@@ -56,6 +63,7 @@ test-suite docker-e2e
       Test.CLI.E2E
       Test.CLI.E2E.Internal
       Test.CLI.E2E.Terminal
+      Test.CLI.E2E.Unkernel
   build-tool-depends:
       hspec-discover:hspec-discover >=2.10 && <2.12
   build-depends:
@@ -69,6 +77,7 @@ test-suite docker-e2e
     , http-client >=0.7.13 && <0.8
     , http-types ==0.12.*
     , network >=3.1 && <3.3
+    , process ==1.6.*
     , tar >=0.6 && <0.8
     , text >=2.0 && <2.2
   default-language: Haskell2010
@@ -85,9 +94,11 @@ test-suite native
   other-modules:
       Fixture
       NativeSpec
+      UnkernelSpec
       Test.CLI.E2E
       Test.CLI.E2E.Internal
       Test.CLI.E2E.Terminal
+      Test.CLI.E2E.Unkernel
   build-tool-depends:
       hspec-discover:hspec-discover >=2.10 && <2.12
   build-depends:
@@ -101,7 +112,41 @@ test-suite native
     , http-client >=0.7.13 && <0.8
     , http-types ==0.12.*
     , network >=3.1 && <3.3
+    , process ==1.6.*
     , tar >=0.6 && <0.8
     , text >=2.0 && <2.2
   default-language: Haskell2010
   ghc-options: -Wall -Wcompat -threaded
+
+test-suite unkernel-e2e
+  type: exitcode-stdio-1.0
+  main-is: Spec.hs
+  other-modules:
+      UnkernelSpec
+      Test.CLI.E2E
+      Test.CLI.E2E.Internal
+      Test.CLI.E2E.Terminal
+      Test.CLI.E2E.Unkernel
+  hs-source-dirs:
+      unkernel-e2e
+      src
+  ghc-options: -Wall -Wcompat -threaded
+  build-tool-depends:
+      hspec-discover:hspec-discover >=2.10 && <2.12
+  build-depends:
+      aeson >=2.1 && <2.3
+    , async ==2.2.*
+    , base >=4.18 && <5
+    , bytestring >=0.11 && <0.13
+    , containers >=0.6 && <0.9
+    , filepath >=1.4 && <1.6
+    , hspec >=2.10 && <2.12
+    , http-client >=0.7.13 && <0.8
+    , http-types ==0.12.*
+    , network >=3.1 && <3.3
+    , process ==1.6.*
+    , tar >=0.6 && <0.8
+    , text >=2.0 && <2.2
+  default-language: Haskell2010
+  if !flag(unkernel-e2e)
+    buildable: False

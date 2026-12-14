@@ -184,6 +184,10 @@ Its optional properties-file configuration is not enabled by this package.
 Docker contexts, SSH endpoints, and Windows containers are not part of this library's public contract.
 Interactive terminal stdin is available only through the optional installed-driver terminal API, not ordinary `run`.
 
+## Nix + unkernel-rs backend
+
+Use `caseyard::unkernel::{UnkernelOptions, with_unkernel_environment, prepare_unkernel_image}` to run tests in cloned NixOS EROFS guests via `caseyard-unkernel` (defaulting to pinned `totto2727-org/unkernel-nixos` `nixos-kw-init-slim` as non-root `user` in `/home/user` with passwordless `sudo` and `nix`).
+
 ## Development
 
 See [Rust maintenance](../AGENTS.md#rust).

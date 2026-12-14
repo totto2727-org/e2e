@@ -37,7 +37,7 @@ Command and file APIs do not require the driver.
 
 ### Nix + unkernel-rs backend
 
-Caseyard also includes a daemonless NixOS EROFS + `unkernel-rs` backend (`unkernel/` and `@totto2727/caseyard/unkernel`) backed by the published [`totto2727-org/unkernel-nixos`](https://github.com/totto2727-org/unkernel-nixos) `nixos-kw-init-slim` image by default.
+Caseyard also includes a daemonless NixOS EROFS + `unkernel-rs` backend shared across all four languages (`unkernel/` host daemon + `@totto2727/caseyard/unkernel`, Rust `caseyard::unkernel`, Go `cli.NewUnkernelEnvironment`, and Haskell `Test.CLI.E2E.Unkernel`), backed by the published [`totto2727-org/unkernel-nixos`](https://github.com/totto2727-org/unkernel-nixos) `nixos-kw-init-slim` image by default.
 It caches built EROFS images and warmed-up live RAM snapshots (`.ukram`) by deterministic input hash, clones a clean guest per test case, and executes commands as non-root `user` in `/home/user` with passwordless `sudo` and `nix` available.
 Its language-independent cache, cloning, and lifecycle contract is specified in [unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl).
 
