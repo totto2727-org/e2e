@@ -24,7 +24,7 @@ jobs:
       - name: Verify workspace task graph
         run: |
           eval "$(nix print-dev-env "$GITHUB_WORKSPACE#ci")"
-          vp run -r --filter '!@totto2727/caseyard-unkernel' ci
+          vp run --filter '!@totto2727/caseyard-unkernel' ci
 
   check-unkernel:
     runs-on: ubuntu-latest
