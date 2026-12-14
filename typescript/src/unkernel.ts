@@ -5,7 +5,7 @@ import { Readable } from 'node:stream'
 // oxlint-disable-next-line rules/no-node-imports -- Buffering tar-stream packs into stdin requires node:stream/consumers.
 import { buffer } from 'node:stream/consumers'
 
-import { Predicate } from 'effect'
+import { Predicate, String } from 'effect'
 import tar from 'tar-stream'
 
 import { untilCancelled } from './cancellation.ts'
@@ -20,6 +20,7 @@ import { UnkernelError } from './unkernel-error.ts'
 import { acquireHostClient, closeAllHostClients, normalizeHostOptions, runPrepareHost } from './unkernel-host.ts'
 import type { PreparedUnkernelImage, UnkernelHostClient, UnkernelHostOptions } from './unkernel-host.ts'
 
+export { UnkernelError } from './unkernel-error.ts'
 export type { PreparedUnkernelImage } from './unkernel-host.ts'
 
 export interface UnkernelOptions extends UnkernelHostOptions {
@@ -45,13 +46,17 @@ class UnkernelEnvironment extends GuestEnvironment {
   private vmId: string
 
   public constructor(host: UnkernelHostClient, vmId: string, signal: AbortSignal) {
-    super(signal, (message) => new UnkernelError({ message }))
+    super(signal, (message) => new UnkernelError(message))
     this.host = host
     this.vmId = vmId
   }
 
   protected async execute(command: Command, signal: AbortSignal): Promise<Result> {
     const { args, env } = prepareCommand(command)
+    if (Predicate.isString(command.workingDir) && String.isEmpty(command.workingDir)) {
+      // oxlint-disable-next-line rules/require-tagged-error -- Public command validation rejects empty workingDir with TypeError.
+      throw new TypeError('Working directory must not be empty')
+    }
     try {
       signal.throwIfAborted()
       const result = await this.host.exec(
@@ -69,7 +74,7 @@ class UnkernelEnvironment extends GuestEnvironment {
       if (Predicate.isNullish(result.exitCode)) {
         throw new ExecutionError(
           { stderr, stdout },
-          new UnkernelError({ message: `Guest process ended by signal ${String(result.signal)}` }),
+          new UnkernelError(`Guest process ended by signal ${globalThis.String(result.signal)}`),
         )
       }
       return { exitCode: result.exitCode, stderr, stdout }
@@ -92,7 +97,7 @@ class UnkernelEnvironment extends GuestEnvironment {
       .exec(
         this.vmId,
         {
-          args: ['tar', '-x', '-f', '-', '-C', directory],
+          args: ['tar', '-x', '-p', '--no-same-owner', '-f', '-', '-C', directory],
           stdin: input,
           timeoutMs: environmentTimeoutMs,
         },
@@ -102,7 +107,7 @@ class UnkernelEnvironment extends GuestEnvironment {
         throw this.signal.aborted ? this.signal.reason : error
       })
     if (result.exitCode !== successfulExitCode) {
-      throw new UnkernelError({ message: `Guest file write failed: ${result.stderr.toString('utf8')}` })
+      throw new UnkernelError(`Guest file write failed: ${result.stderr.toString('utf8')}`)
     }
   }
 
@@ -122,11 +127,11 @@ class UnkernelEnvironment extends GuestEnvironment {
         throw this.signal.aborted ? this.signal.reason : error
       })
     if (result.exitCode !== successfulExitCode) {
-      throw new UnkernelError({ message: `Guest file read failed: ${result.stderr.toString('utf8')}` })
+      throw new UnkernelError(`Guest file read failed: ${result.stderr.toString('utf8')}`)
     }
     return readArchiveFile(Readable.from([result.stdout]), this.signal, {
       invalidMessage: 'Expected one regular file in guest archive',
-      makeError: (message) => new UnkernelError({ message }),
+      makeError: (message) => new UnkernelError(message),
     })
   }
 }
@@ -134,12 +139,12 @@ class UnkernelEnvironment extends GuestEnvironment {
 /**
  * Build or reuse the cached NixOS EROFS image and warmed-up `.ukram` live RAM snapshot.
  *
- * @param {UnkernelOptions} [options] Image source, cache directory, and VM parameters.
+ * @param {UnkernelOptions} options Image source (`flakeDir` or `distroFile`), cache directory, and VM parameters.
  * @returns {Promise<PreparedUnkernelImage>} Cache hashes, artifact paths, and hit flags.
  */
-export const prepareUnkernelImage = async (options?: UnkernelOptions): Promise<PreparedUnkernelImage> => {
+export const prepareUnkernelImage = async (options: UnkernelOptions): Promise<PreparedUnkernelImage> => {
   const normalized = normalizeHostOptions(options)
-  return runPrepareHost(normalized, options?.signal)
+  return runPrepareHost(normalized, options.signal)
 }
 
 /**
@@ -176,15 +181,15 @@ const closeScopeVm = async <T>(lifecycle: UnkernelScope<T>): Promise<void> => {
  * with passwordless `sudo` available when privileged actions are needed.
  *
  * @param {(environment: Environment) => Promise<T>} action Callback that uses the cloned guest.
- * @param {UnkernelOptions} [options] Image source, cache settings, VM parameters, and cancellation signal.
+ * @param {UnkernelOptions} options Image source (`flakeDir` or `distroFile`), cache settings, VM parameters, and cancellation signal.
  * @returns {Promise<T>} Callback result after VM teardown.
  */
 export const withUnkernelEnvironment = async <T>(
   action: (environment: Environment) => Promise<T>,
-  options?: UnkernelOptions,
+  options: UnkernelOptions,
 ): Promise<T> => {
   const normalized = normalizeHostOptions(options)
-  const execution = budget(environmentTimeoutMs, options?.signal)
+  const execution = budget(environmentTimeoutMs, options.signal)
   const lifecycle: UnkernelScope<T> = { errors: [] }
   try {
     execution.signal.throwIfAborted()

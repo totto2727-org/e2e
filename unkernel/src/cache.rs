@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -182,9 +184,19 @@ pub fn hash_flake_inputs(dir: &Path, attr: &str) -> Result<String, Error> {
         let rel_str = rel.to_string_lossy();
         hasher.update(rel_str.as_bytes());
         hasher.update(b"\0");
-        let file_hash = hash_file(&full)?;
-        hasher.update(file_hash.as_bytes());
-        hasher.update(b"\0");
+        let meta = fs::symlink_metadata(&full)?;
+        if meta.file_type().is_symlink() {
+            hasher.update(b"symlink\0");
+            let target = fs::read_link(&full)?;
+            hasher.update(target.as_os_str().as_encoded_bytes());
+            hasher.update(b"\0");
+        } else {
+            hasher.update(b"file\0");
+            hasher.update(if is_executable(&meta) { b"1\0" } else { b"0\0" });
+            let file_hash = hash_file(&full)?;
+            hasher.update(file_hash.as_bytes());
+            hasher.update(b"\0");
+        }
     }
 
     Ok(hex_encode(&hasher.finalize()))
@@ -253,7 +265,7 @@ pub fn prepare_image(opts: &PrepareOptions) -> Result<PreparedImage, Error> {
                 if cached_path.is_file() {
                     (hash, cached_path, true)
                 } else {
-                    build_flake_erofs(dir, attr, &cached_path)?;
+                    build_flake_erofs(dir, attr, &cached_path, opts.offline)?;
                     (hash, cached_path, false)
                 }
             }
@@ -299,11 +311,36 @@ pub fn prepare_image(opts: &PrepareOptions) -> Result<PreparedImage, Error> {
     })
 }
 
-fn build_flake_erofs(dir: &Path, attr: &str, target_path: &Path) -> Result<(), Error> {
+/// Rebuild a corrupt cached `.ukram` snapshot under the snapshot lock.
+///
+/// # Errors
+/// Returns an error if locking, warmup boot, or snapshot persistence fails.
+pub fn rebuild_warm_snapshot(opts: &PrepareOptions, prepared: &PreparedImage) -> Result<(), Error> {
+    let _lock = acquire_lock(&opts.cache_dir, &format!("snap-{}", prepared.snapshot_hash))?;
+    let _ = fs::remove_file(&prepared.snapshot_path);
+    build_warm_snapshot(&prepared.erofs_path, &prepared.snapshot_path, opts)
+}
+
+fn build_flake_erofs(
+    dir: &Path,
+    attr: &str,
+    target_path: &Path,
+    offline: bool,
+) -> Result<(), Error> {
     let canonical = fs::canonicalize(dir)?;
     let installable = format!("path:{}#{attr}", canonical.display());
-    let output = Command::new("nix")
-        .args(["build", "--no-link", "--print-out-paths", &installable])
+    let mut cmd = Command::new("nix");
+    cmd.args([
+        "build",
+        "--no-link",
+        "--no-update-lock-file",
+        "--print-out-paths",
+    ]);
+    if offline {
+        cmd.arg("--offline");
+    }
+    cmd.arg(&installable);
+    let output = cmd
         .output()
         .map_err(|err| Error::NixBuild(format!("failed to invoke nix build: {err}")))?;
 
@@ -402,6 +439,9 @@ fn build_warm_snapshot(
             "failed to save .ukram snapshot: {err:#}"
         )));
     }
+    if let Ok(file) = File::open(&tmp_path) {
+        let _ = file.sync_all();
+    }
     if let Err(err) = fs::rename(&tmp_path, snapshot_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(Error::Io(err));
@@ -417,6 +457,9 @@ fn atomic_copy_file(src: &Path, dst: &Path) -> Result<(), Error> {
     if let Err(err) = fs::copy(src, &tmp) {
         let _ = fs::remove_file(&tmp);
         return Err(Error::Io(err));
+    }
+    if let Ok(file) = File::open(&tmp) {
+        let _ = file.sync_all();
     }
     if let Err(err) = fs::rename(&tmp, dst) {
         let _ = fs::remove_file(&tmp);
@@ -470,7 +513,7 @@ fn collect_flake_files(root: &Path, current: &Path, out: &mut Vec<PathBuf>) -> R
         let meta = fs::symlink_metadata(&path)?;
         if meta.is_dir() {
             collect_flake_files(root, &path, out)?;
-        } else if meta.is_file() {
+        } else if meta.is_file() || meta.file_type().is_symlink() {
             let rel = path
                 .strip_prefix(root)
                 .map_err(|err| Error::InvalidInput(err.to_string()))?;
@@ -481,11 +524,17 @@ fn collect_flake_files(root: &Path, current: &Path, out: &mut Vec<PathBuf>) -> R
 }
 
 fn should_skip_entry(name: &str) -> bool {
-    name.starts_with('.')
-        || name == "result"
-        || name.starts_with("result-")
-        || name == "target"
-        || name == "node_modules"
+    name == ".git" || name == "result" || name.starts_with("result-")
+}
+
+#[cfg(unix)]
+fn is_executable(meta: &fs::Metadata) -> bool {
+    (meta.permissions().mode() & 0o111) != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_meta: &fs::Metadata) -> bool {
+    false
 }
 
 fn validate_nonempty_str(value: &str, name: &str) -> Result<(), Error> {

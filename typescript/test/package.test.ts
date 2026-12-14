@@ -24,7 +24,7 @@ describe('published package entrypoints', () => {
 
   test('built package exposes the unkernel entrypoint helpers', () => {
     expect(new Set(Object.keys(unkernel))).toStrictEqual(
-      new Set(['closeUnkernelHosts', 'prepareUnkernelImage', 'withUnkernelEnvironment']),
+      new Set(['UnkernelError', 'closeUnkernelHosts', 'prepareUnkernelImage', 'withUnkernelEnvironment']),
     )
     expect(unkernel.withUnkernelEnvironment).toBeTypeOf('function')
     expect(unkernel.prepareUnkernelImage).toBeTypeOf('function')

@@ -40,6 +40,10 @@ export default defineConfig({
         command: 'vp run -r --concurrency-limit 1 e2e',
         dependsOn: ['pree2e'],
       },
+      'e2e:unkernel': {
+        cache: false,
+        command: 'vp run -r --concurrency-limit 1 e2e:unkernel',
+      },
       fix: {
         command: '',
         dependsOn: ['fix:vp', 'fix:nixfmt'],

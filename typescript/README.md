@@ -186,9 +186,11 @@ See [TypeScript maintenance](../AGENTS.md#typescript) for repository maintenance
 
 ## Nix + unkernel-rs backend (`@totto2727/caseyard/unkernel`)
 
-Import `withUnkernelEnvironment`, `prepareUnkernelImage`, and `closeUnkernelHosts` from `@totto2727/caseyard/unkernel` to run tests in a NixOS EROFS guest cloned from a cached `unkernel-rs` live RAM snapshot (`.ukram`) without a Docker daemon.
+Import `UnkernelError`, `withUnkernelEnvironment`, `prepareUnkernelImage`, and `closeUnkernelHosts` from `@totto2727/caseyard/unkernel` to run tests in a NixOS EROFS guest cloned from a cached `unkernel-rs` live RAM snapshot (`.ukram`) without a Docker daemon.
 
-- Builds and caches `nixos.erofs` and `warm.ukram` by deterministic SHA-256 hash of `flake.nix`, `flake.lock`, build inputs, and VM settings.
+- Supply `flakeDir` (a directory containing `flake.nix` and `flake.lock`, such as this repository's `fixtures/nixos`) or a prebuilt `distroFile` (`.erofs`).
+- Install `caseyard-unkernel` on `PATH` or pass its explicit path via `hostBinary`.
+- Builds and caches `nixos.erofs` and `warm.ukram` by deterministic SHA-256 hash of `flake.nix`, `flake.lock`, input files/symlinks/modes, and VM settings.
 - Clones a fresh isolated VM per scope from the in-memory `.ukram` snapshot via the `caseyard-unkernel` Rust host daemon.
 - Runs commands and file operations as non-root `user` in `/home/user` by default, with passwordless `sudo` available when needed.
 - Supports the shared Caseyard command, file, `pathKind`, `readSymlink`, `installDriver`, `snapshot`, and `withTerminal` contracts.

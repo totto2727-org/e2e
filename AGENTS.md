@@ -126,6 +126,7 @@ Standalone language Docker commands require the prebuilt fixture image.
 | `haskell/`        | `just test`                                                             | `just e2e`                                                               |
 | `typescript/`     | `vp test run --project native`; package imports use `--project package` | `vp test run --project docker`                                           |
 | `rust/`           | `cargo test --locked --all-features`                                    | `cargo test --locked --all-features --test e2e -- --ignored --nocapture` |
+| `unkernel/`       | `cargo test --locked --all-features`                                    | `just e2e` (Nix + `unkernel-rs`, selected via `vp run e2e:unkernel`)     |
 
 Select cases with Go `-run`, Hspec `--match`, Vitest `-t`, or Cargo's test-name filter.
 Do not use environment-dependent discovery or require a full-suite test count for cleanup audits.
@@ -207,8 +208,9 @@ Use the template's TypeScript presets without enumerating configuration files in
 ### Rust
 
 `just ci` in `rust/` runs rustfmt, Clippy with denied warnings, builds, native tests, and rustdoc.
-Retain locked dependencies, the existing Rust 1.88 minimum, and template lint policies, including forbidden unsafe code and denied unwrap/expect use.
+Retain locked dependencies, the existing Rust 1.88 minimum for `rust/`, and template lint policies, including forbidden unsafe code and denied unwrap/expect use.
 Keep Docker tests ignored by default.
+`unkernel/` is a separate non-published crate (`rust-version = "1.95"`, required by `unkernel-rs 0.12.0`) with its own `rust-toolchain.toml` and `e2e:unkernel` task.
 
 ## Publishing
 

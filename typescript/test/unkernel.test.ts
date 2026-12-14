@@ -10,7 +10,10 @@ import { ExecutionError, installDriver, withTerminal } from '@totto2727/caseyard
 import { closeUnkernelHosts, prepareUnkernelImage, withUnkernelEnvironment } from '@totto2727/caseyard/unkernel'
 
 const empty = { exitCode: 0, stderr: '', stdout: '' }
+const flakeDir = nodePath.resolve(import.meta.dirname, '../../fixtures/nixos')
+const hostBinary = nodePath.resolve(import.meta.dirname, '../../unkernel/target/release/caseyard-unkernel')
 const flakeAttr = 'nixos-erofs-fast'
+const baseOptions = { flakeAttr, flakeDir, hostBinary }
 const cancellationBudgetMs = 5000
 const pollTimeoutMs = 10_000
 
@@ -18,11 +21,11 @@ describe('unkernel-rs hash cache', () => {
   test('reuses hash-cached EROFS and live RAM snapshot across repeated preparations', async ({ signal }) => {
     const cacheDir = await mkdtemp(nodePath.join(tmpdir(), 'caseyard-unkernel-cache-'))
     try {
-      const first = await prepareUnkernelImage({ cacheDir, flakeAttr, signal })
+      const first = await prepareUnkernelImage({ ...baseOptions, cacheDir, signal })
       expect(first).toMatchObject({ erofsCacheHit: false, snapshotCacheHit: false })
       expect(first.erofsHash).toMatch(/^[0-9a-f]{64}$/u)
 
-      const second = await prepareUnkernelImage({ cacheDir, flakeAttr, signal })
+      const second = await prepareUnkernelImage({ ...baseOptions, cacheDir, signal })
       expect(second).toMatchObject({
         erofsCacheHit: true,
         erofsHash: first.erofsHash,
@@ -71,7 +74,7 @@ describe('unkernel-rs user-based execution and isolation', () => {
           stdout: `${workingDir}\nguest=value|<>|<$HOME; literal argument>\n`,
         })
       },
-      { flakeAttr, signal },
+      { ...baseOptions, signal },
     )
   })
 
@@ -94,7 +97,7 @@ describe('unkernel-rs user-based execution and isolation', () => {
         })
         return env.signal
       },
-      { flakeAttr, signal },
+      { ...baseOptions, signal },
     )
     expect(closed.aborted).toBe(true)
 
@@ -102,7 +105,7 @@ describe('unkernel-rs user-based execution and isolation', () => {
       async (env) => {
         await expect(env.pathKind(directory)).resolves.toBe('missing')
       },
-      { flakeAttr, signal },
+      { ...baseOptions, signal },
     )
   })
 })
@@ -142,7 +145,7 @@ describe('unkernel-rs physical paths and symlinks', () => {
         await expect(env.readFile(fifo)).rejects.toThrow('Expected one regular file')
         await expect(env.writeFile(`${missing}/file`, bytes)).rejects.toThrow('Parent directory does not exist')
       },
-      { flakeAttr, signal },
+      { ...baseOptions, signal },
     )
   })
 })
@@ -190,7 +193,7 @@ describe('unkernel-rs static driver and cancellation', () => {
           },
         )
       },
-      { flakeAttr, signal },
+      { ...baseOptions, signal },
     )
   })
 
@@ -212,7 +215,7 @@ describe('unkernel-rs static driver and cancellation', () => {
           controller.abort(reason)
           await timing.command
         },
-        { flakeAttr, signal: AbortSignal.any([signal, controller.signal]) },
+        { ...baseOptions, signal: AbortSignal.any([signal, controller.signal]) },
       ),
     ).rejects.toBe(reason)
     expect(performance.now() - timing.cancelledAt).toBeLessThan(cancellationBudgetMs)

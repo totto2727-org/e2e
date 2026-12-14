@@ -30,8 +30,9 @@ mod tests {
         assert!(fs::write(dir.path().join("flake.lock"), "{\"version\":7}").is_ok());
         assert!(fs::create_dir_all(dir.path().join("scripts")).is_ok());
         assert!(fs::write(dir.path().join("scripts/build.py"), "print(1)\n").is_ok());
-        // Ignored entries must not affect hash.
-        assert!(fs::write(dir.path().join(".hidden"), "ignored").is_ok());
+        // Ignored entries (.git, result) must not affect hash.
+        assert!(fs::create_dir_all(dir.path().join(".git")).is_ok());
+        assert!(fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").is_ok());
         assert!(fs::write(dir.path().join("result"), "ignored").is_ok());
 
         let h1 = hash_flake_inputs(dir.path(), "default");
@@ -84,6 +85,10 @@ mod tests {
         let mut empty_key = Command::new(["true"]);
         empty_key.env = vec!["=val".to_string()];
         assert!(empty_key.validate().is_err());
+
+        let mut empty_wd = Command::new(["true"]);
+        empty_wd.working_dir = Some(String::new());
+        assert!(empty_wd.validate().is_err());
 
         let mut valid = Command::new(["sh", "-c", "true", "arg0", ""]);
         valid.working_dir = Some("/home/user".to_string());

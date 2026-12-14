@@ -1,4 +1,4 @@
-use crate::cache::{PrepareOptions, PreparedImage, prepare_image};
+use crate::cache::{PrepareOptions, PreparedImage, prepare_image, rebuild_warm_snapshot};
 use crate::error::Error;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -39,6 +39,16 @@ impl Command {
             return Err(Error::InvalidInput(
                 "command requires a nonempty executable".into(),
             ));
+        }
+        if let Some(dir) = &self.working_dir
+            && dir.is_empty()
+        {
+            return Err(Error::InvalidInput("working_dir must not be empty".into()));
+        }
+        if let Some(user) = &self.user
+            && user.is_empty()
+        {
+            return Err(Error::InvalidInput("user must not be empty".into()));
         }
         for value in self
             .args
@@ -92,10 +102,23 @@ impl UnkernelRuntime {
     /// # Errors
     /// Returns an error if preparation or `.ukram` loading fails.
     pub fn prepare(opts: &PrepareOptions) -> Result<Self, Error> {
-        let prepared = prepare_image(opts)?;
+        let mut prepared = prepare_image(opts)?;
         let cfg = opts.vm_config(&prepared.erofs_path);
-        let snapshot = RamSnapshot::load_with_config(&prepared.snapshot_path, &cfg)
-            .map_err(|err| Error::Vm(format!("failed to load .ukram snapshot: {err:#}")))?;
+        let snapshot = match RamSnapshot::load_with_config(&prepared.snapshot_path, &cfg) {
+            Ok(snap) => snap,
+            Err(_) if prepared.snapshot_cache_hit => {
+                rebuild_warm_snapshot(opts, &prepared)?;
+                prepared.snapshot_cache_hit = false;
+                RamSnapshot::load_with_config(&prepared.snapshot_path, &cfg).map_err(|err| {
+                    Error::Vm(format!("failed to load rebuilt .ukram snapshot: {err:#}"))
+                })?
+            }
+            Err(err) => {
+                return Err(Error::Vm(format!(
+                    "failed to load .ukram snapshot: {err:#}"
+                )));
+            }
+        };
         Ok(Self {
             prepared,
             snapshot: Arc::new(snapshot),
@@ -222,7 +245,13 @@ impl UnkernelEnvironment {
     pub fn run(&self, command: &Command) -> Result<CommandResult, Error> {
         command.validate()?;
         let mut env_map = BTreeMap::new();
-        env_map.insert("HOME".to_string(), self.default_home.clone());
+        let target_user = command
+            .user
+            .as_deref()
+            .unwrap_or(self.default_user.as_str());
+        if target_user == self.default_user {
+            env_map.insert("HOME".to_string(), self.default_home.clone());
+        }
         for entry in &command.env {
             let (key, val) = parse_env_entry(entry)?;
             env_map.insert(key.to_string(), val.to_string());
@@ -297,7 +326,16 @@ impl UnkernelEnvironment {
             )));
         }
         let archive = build_single_file_tar(&name, bytes, mode)?;
-        let mut cmd = Command::new(["tar", "-x", "-f", "-", "-C", &directory]);
+        let mut cmd = Command::new([
+            "tar",
+            "-x",
+            "-p",
+            "--no-same-owner",
+            "-f",
+            "-",
+            "-C",
+            &directory,
+        ]);
         cmd.stdin = Some(archive);
         let result = self.run(&cmd)?;
         if result.exit_code != 0 {

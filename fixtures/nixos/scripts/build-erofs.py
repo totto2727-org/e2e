@@ -79,7 +79,6 @@ def add_path(
             return
         emitted_dirs.add(arcname)
         ti.type = tarfile.DIRTYPE
-        ti.mode = mode_overrides.get(arcname, stat.S_IMODE(st.st_mode) | 0o755 if arcname.startswith("nix/store") else stat.S_IMODE(st.st_mode))
         # Ensure directories in /nix/store are r-xr-xr-x (0555) or 0755; 0555 matches nix store semantics
         if arcname.startswith("nix/store/"):
             ti.mode = 0o555

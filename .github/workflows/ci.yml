@@ -11,7 +11,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: totto2727-org/monorepo/.github/actions/setup-nix@main
@@ -24,4 +24,18 @@ jobs:
       - name: Verify workspace task graph
         run: |
           eval "$(nix print-dev-env "$GITHUB_WORKSPACE#ci")"
-          vp run -r ci
+          vp run -r --filter '!@totto2727/caseyard-unkernel' ci
+
+  check-unkernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: totto2727-org/monorepo/.github/actions/setup-nix@main
+        with:
+          dev-shell: ci
+      - uses: totto2727-org/monorepo/.github/actions/setup-typescript@main
+      - name: Verify unkernel Rust crate and host daemon
+        run: |
+          eval "$(nix print-dev-env "$GITHUB_WORKSPACE#ci")"
+          vp run @totto2727/caseyard-unkernel#ci

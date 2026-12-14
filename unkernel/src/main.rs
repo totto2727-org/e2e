@@ -115,7 +115,7 @@ enum Commands {
         #[command(flatten)]
         common: CommonArgs,
 
-        /// Number of pre-warmed cloned VMs to keep ready in memory
+        /// Number of cloned VMs to pre-warm once at startup
         #[arg(long, default_value_t = 0)]
         pool_size: usize,
     },
@@ -165,7 +165,7 @@ fn cmd_serve(common: &CommonArgs, pool_size: usize) -> Result<(), Error> {
     write_json_line(&out, &ready)?;
 
     let vms: Arc<Mutex<HashMap<String, Arc<Vm>>>> = Arc::new(Mutex::new(HashMap::new()));
-    let next_vm_id = AtomicU64::new(1);
+    let next_vm_id = Arc::new(AtomicU64::new(1));
     let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
 
     let stdin = io::stdin();
@@ -187,8 +187,7 @@ fn cmd_serve(common: &CommonArgs, pool_size: usize) -> Result<(), Error> {
 
         match req {
             HostRequest::Open { id } => {
-                let resp = handle_open(id, &runtime, &vms, &next_vm_id);
-                write_json_line(&out, &resp)?;
+                workers.push(spawn_open(id, &runtime, &vms, &next_vm_id, &out));
             }
             HostRequest::Exec {
                 id,
@@ -229,11 +228,7 @@ fn cmd_serve(common: &CommonArgs, pool_size: usize) -> Result<(), Error> {
                 workers.push(handle);
             }
             HostRequest::Close { id, vm_id } => {
-                let removed = vms.lock().ok().and_then(|mut guard| guard.remove(&vm_id));
-                if let Some(vm) = removed {
-                    vm.shutdown();
-                }
-                write_json_line(&out, &HostResponse::ok_empty(id))?;
+                workers.push(spawn_close(id, &vm_id, &vms, &out));
             }
             HostRequest::Shutdown { id } => {
                 shutdown_all_vms(&vms);
@@ -250,6 +245,39 @@ fn cmd_serve(common: &CommonArgs, pool_size: usize) -> Result<(), Error> {
         let _ = handle.join();
     }
     Ok(())
+}
+
+fn spawn_open(
+    id: u64,
+    runtime: &Arc<UnkernelRuntime>,
+    vms: &Arc<Mutex<HashMap<String, Arc<Vm>>>>,
+    next_vm_id: &Arc<AtomicU64>,
+    out: &Arc<Mutex<io::Stdout>>,
+) -> std::thread::JoinHandle<()> {
+    let runtime_clone = Arc::clone(runtime);
+    let vms_clone = Arc::clone(vms);
+    let next_id_clone = Arc::clone(next_vm_id);
+    let out_clone = Arc::clone(out);
+    std::thread::spawn(move || {
+        let resp = handle_open(id, &runtime_clone, &vms_clone, &next_id_clone);
+        let _ = write_json_line(&out_clone, &resp);
+    })
+}
+
+fn spawn_close(
+    id: u64,
+    vm_id: &str,
+    vms: &Arc<Mutex<HashMap<String, Arc<Vm>>>>,
+    out: &Arc<Mutex<io::Stdout>>,
+) -> std::thread::JoinHandle<()> {
+    let removed = vms.lock().ok().and_then(|mut guard| guard.remove(vm_id));
+    let out_clone = Arc::clone(out);
+    std::thread::spawn(move || {
+        if let Some(vm) = removed {
+            vm.shutdown();
+        }
+        let _ = write_json_line(&out_clone, &HostResponse::ok_empty(id));
+    })
 }
 
 fn handle_open(
@@ -299,8 +327,26 @@ fn handle_exec(
     let Some((program, rest)) = args.split_first() else {
         return HostResponse::err(id, "command requires a nonempty executable");
     };
-    if program.is_empty() {
-        return HostResponse::err(id, "command requires a nonempty executable");
+    if program.is_empty() || args.iter().any(|arg| arg.contains('\0')) {
+        return HostResponse::err(
+            id,
+            "command arguments must be NUL-free with a nonempty executable",
+        );
+    }
+    if let Some(dir) = &cwd
+        && (dir.is_empty() || dir.contains('\0'))
+    {
+        return HostResponse::err(id, "cwd must be a nonempty NUL-free string");
+    }
+    if let Some(u) = &user
+        && (u.is_empty() || u.contains('\0'))
+    {
+        return HostResponse::err(id, "user must be a nonempty NUL-free string");
+    }
+    for (k, v) in &caller_env {
+        if k.is_empty() || k.contains('\0') || v.contains('\0') {
+            return HostResponse::err(id, "environment keys must be nonempty and NUL-free");
+        }
     }
 
     let stdin = match stdin_base64 {
@@ -312,7 +358,10 @@ fn handle_exec(
     };
 
     let mut env = BTreeMap::new();
-    env.insert("HOME".to_string(), default_home.to_string());
+    let target_user = user.as_deref().unwrap_or(default_user);
+    if target_user == default_user {
+        env.insert("HOME".to_string(), default_home.to_string());
+    }
     for (k, v) in caller_env {
         env.insert(k, v);
     }

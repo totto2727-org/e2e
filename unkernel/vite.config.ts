@@ -26,7 +26,7 @@ export default defineConfig({
       'build:release': {
         cache,
         command: 'just build-release',
-        dependsOn: ['check:clippy'],
+        dependsOn: ['build'],
       },
       check: { command: '', dependsOn: ['check:rustfmt', 'check:clippy'] },
       'check:clippy': {
@@ -36,7 +36,7 @@ export default defineConfig({
       },
       'check:rustfmt': { cache: true, command: 'just check-rustfmt' },
       ci: { command: '', dependsOn: ['check', 'build', 'test'] },
-      e2e: { cache: false, command: 'just e2e' },
+      'e2e:unkernel': { cache: false, command: 'just e2e' },
       fix: { command: '', dependsOn: ['fix:rustfmt', 'fix:clippy'] },
       'fix:clippy': { cache, command: 'just fix-clippy', dependsOn: ['fix:rustfmt'] },
       'fix:rustfmt': { cache: true, command: 'just fix-rustfmt' },
