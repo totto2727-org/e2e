@@ -187,6 +187,7 @@ Interactive terminal stdin is available only through the optional installed-driv
 ## Nix + unkernel-rs backend
 
 Use `caseyard::unkernel::{UnkernelOptions, with_unkernel_environment, prepare_unkernel_image}` to run tests in cloned NixOS EROFS guests via `caseyard-unkernel` (defaulting to pinned `totto2727-org/unkernel-nixos` `nixos-kw-init-slim` as non-root `user` in `/home/user` with passwordless `sudo` and `nix`).
+`UnkernelEnvironment` provides command, file, and physical-path operations; static driver snapshots and interactive terminals remain on the Docker `Environment`.
 
 ## Development
 

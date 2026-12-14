@@ -1,7 +1,7 @@
 fsl 5
 
 // Formal specification of Caseyard's language-independent Nix + unkernel-rs backend:
-// - Two-layer hash cache (ErofsKey -> SnapKey) with lock/building/failure rollback semantics
+// - Two-layer hash cache (ErofsKey -> SnapKey, where ErofsKey abstracts FlakeRef / Flake / DistroFile) with lock/building/failure rollback semantics
 // - Per-key cache hit reuse without redundant builds
 // - Concurrent exec per VM, explicit sudo without mutating default non-root user/home
 // - Two-stage cancellation (local Cancel blocks new work; close_vm drains guest execs)

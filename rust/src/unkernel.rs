@@ -18,7 +18,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command as TokioCommand};
 use tokio::sync::{Mutex, oneshot};
 use tokio::time::{Instant, timeout};
@@ -45,7 +45,6 @@ pub struct UnkernelOptions {
     pub cpus: u32,
     pub user: String,
     pub home_dir: String,
-    pub pool_size: usize,
     pub offline: bool,
 }
 
@@ -63,7 +62,6 @@ impl Default for UnkernelOptions {
             cpus: 1,
             user: "user".to_string(),
             home_dir: "/home/user".to_string(),
-            pool_size: 0,
             offline: false,
         }
     }
@@ -186,6 +184,7 @@ pub async fn prepare_unkernel_image(
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .output()
         .await?;
     if !output.status.success() {
@@ -219,6 +218,8 @@ struct HostResponse {
     error: Option<String>,
 }
 
+const STDERR_TAIL_LIMIT: usize = 16 * 1024;
+
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<HostResponse, String>>>>>;
 
 struct UnkernelHost {
@@ -228,11 +229,107 @@ struct UnkernelHost {
     next_id: AtomicU64,
 }
 
+fn spawn_stderr_drainer(
+    mut stderr: tokio::process::ChildStderr,
+) -> (Arc<Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>) {
+    let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let writer = Arc::clone(&tail);
+    let task = tokio::spawn(async move {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stderr.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut guard = writer.lock().await;
+                    if let Some(slice) = chunk.get(..n) {
+                        guard.extend_from_slice(slice);
+                        if guard.len() > STDERR_TAIL_LIMIT {
+                            let excess = guard.len() - STDERR_TAIL_LIMIT;
+                            guard.drain(..excess);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    (tail, task)
+}
+
+fn spawn_stdout_reader(
+    stdout: tokio::process::ChildStdout,
+    pending_reader: PendingMap,
+    stderr_tail_reader: Arc<Mutex<Vec<u8>>>,
+    stderr_task: tokio::task::JoinHandle<()>,
+    ready_tx: oneshot::Sender<Result<(), String>>,
+) {
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout).lines();
+        let mut ready_slot = Some(ready_tx);
+        loop {
+            match reader.next_line().await {
+                Ok(Some(line)) => {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let parsed: Result<HostResponse, _> = serde_json::from_str(trimmed);
+                    match parsed {
+                        Ok(resp) => {
+                            if resp.ready == Some(true) {
+                                if let Some(tx) = ready_slot.take() {
+                                    let _ = tx.send(Ok(()));
+                                }
+                                continue;
+                            }
+                            if let Some(id) = resp.id
+                                && let Some(tx) = pending_reader.lock().await.remove(&id)
+                            {
+                                let _ = tx.send(Ok(resp));
+                            }
+                        }
+                        Err(err) => {
+                            let msg = format!("invalid host JSON: {err}");
+                            if let Some(tx) = ready_slot.take() {
+                                let _ = tx.send(Err(msg.clone()));
+                            }
+                            fail_all_pending(&pending_reader, &msg).await;
+                            break;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let _ = timeout(Duration::from_millis(250), stderr_task).await;
+                    let tail = String::from_utf8_lossy(&stderr_tail_reader.lock().await)
+                        .trim()
+                        .to_string();
+                    let msg = if tail.is_empty() {
+                        "caseyard-unkernel host exited unexpectedly".to_string()
+                    } else {
+                        format!("caseyard-unkernel host exited unexpectedly: {tail}")
+                    };
+                    if let Some(tx) = ready_slot.take() {
+                        let _ = tx.send(Err(msg.clone()));
+                    }
+                    fail_all_pending(&pending_reader, &msg).await;
+                    break;
+                }
+                Err(err) => {
+                    let msg = format!("host stdout read error: {err}");
+                    if let Some(tx) = ready_slot.take() {
+                        let _ = tx.send(Err(msg.clone()));
+                    }
+                    fail_all_pending(&pending_reader, &msg).await;
+                    break;
+                }
+            }
+        }
+    });
+}
+
 impl UnkernelHost {
     async fn start(options: &UnkernelOptions) -> Result<Arc<Self>, Error> {
         let mut args = vec!["serve".to_string()];
         args.extend(options.common_args());
-        args.extend(["--pool-size".to_string(), options.pool_size.to_string()]);
         let mut child = TokioCommand::new(&options.host_binary)
             .args(&args)
             .stdin(Stdio::piped())
@@ -249,65 +346,21 @@ impl UnkernelHost {
             .stdout
             .take()
             .ok_or_else(|| Error::Unsupported("missing host stdout".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| Error::Unsupported("missing host stderr".into()))?;
+        let (stderr_tail, stderr_task) = spawn_stderr_drainer(stderr);
 
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
-        let pending_reader = Arc::clone(&pending);
-
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            let mut ready_slot = Some(ready_tx);
-            loop {
-                match reader.next_line().await {
-                    Ok(Some(line)) => {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        let parsed: Result<HostResponse, _> = serde_json::from_str(trimmed);
-                        match parsed {
-                            Ok(resp) => {
-                                if resp.ready == Some(true) {
-                                    if let Some(tx) = ready_slot.take() {
-                                        let _ = tx.send(Ok(()));
-                                    }
-                                    continue;
-                                }
-                                if let Some(id) = resp.id
-                                    && let Some(tx) = pending_reader.lock().await.remove(&id)
-                                {
-                                    let _ = tx.send(Ok(resp));
-                                }
-                            }
-                            Err(err) => {
-                                let msg = format!("invalid host JSON: {err}");
-                                if let Some(tx) = ready_slot.take() {
-                                    let _ = tx.send(Err(msg.clone()));
-                                }
-                                fail_all_pending(&pending_reader, &msg).await;
-                                break;
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        let msg = "caseyard-unkernel host exited unexpectedly".to_string();
-                        if let Some(tx) = ready_slot.take() {
-                            let _ = tx.send(Err(msg.clone()));
-                        }
-                        fail_all_pending(&pending_reader, &msg).await;
-                        break;
-                    }
-                    Err(err) => {
-                        let msg = format!("host stdout read error: {err}");
-                        if let Some(tx) = ready_slot.take() {
-                            let _ = tx.send(Err(msg.clone()));
-                        }
-                        fail_all_pending(&pending_reader, &msg).await;
-                        break;
-                    }
-                }
-            }
-        });
+        spawn_stdout_reader(
+            stdout,
+            Arc::clone(&pending),
+            stderr_tail,
+            stderr_task,
+            ready_tx,
+        );
 
         match ready_rx.await {
             Ok(Ok(())) => Ok(Arc::new(Self {
@@ -788,5 +841,87 @@ mod tests {
         let args = UnkernelOptions::default().common_args();
         assert!(args.contains(&DEFAULT_FLAKE_REF.to_string()));
         assert!(args.contains(&DEFAULT_FLAKE_ATTR.to_string()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mock_host_surfaces_stderr_tail_on_unexpected_exit_and_preserves_signal_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!(
+            "caseyard-rust-unkernel-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+
+        // 1. Host that writes stderr and exits immediately before ready.
+        let fail_script = dir.join("fail-host.sh");
+        std::fs::write(
+            &fail_script,
+            "#!/bin/sh\necho 'boom-stderr-reason' >&2\nexit 1\n",
+        )?;
+        std::fs::set_permissions(&fail_script, std::fs::Permissions::from_mode(0o755))?;
+        let fail_opts = UnkernelOptions {
+            host_binary: fail_script,
+            ..UnkernelOptions::default()
+        };
+        let err = with_unkernel_environment(&fail_opts, |_env| async { Ok::<(), Error>(()) }).await;
+        match err {
+            Err(ScopeError::Infrastructure(Error::Unsupported(msg))) => {
+                assert!(
+                    msg.contains("boom-stderr-reason"),
+                    "expected stderr tail in error, got: {msg}"
+                );
+            }
+            other => return Err(format!("unexpected result: {other:?}").into()),
+        }
+
+        // 2. Host that returns a signal-terminated exec with partial stdout/stderr.
+        let sig_script = dir.join("sig-host.sh");
+        std::fs::write(
+            &sig_script,
+            r#"#!/bin/sh
+if [ "$1" = "prepare" ]; then
+  echo '{"erofsHash":"e1","snapshotHash":"s1","erofsPath":"/tmp/a.erofs","snapshotPath":"/tmp/a.ukram","erofsCacheHit":true,"snapshotCacheHit":true}'
+  exit 0
+fi
+echo '{"ready":true}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"op":"open"'*) echo '{"id":1,"ok":true,"vmId":"vm-1"}' ;;
+    *'"op":"exec"'*) echo '{"id":2,"ok":true,"exitCode":null,"signal":9,"stdoutBase64":"aGVsbG8=","stderrBase64":"ZXJy"}' ;;
+    *'"op":"close"'*) echo '{"id":3,"ok":true}' ;;
+    *'"op":"shutdown"'*) echo '{"id":4,"ok":true}'; exit 0 ;;
+  esac
+done
+"#,
+        )?;
+        std::fs::set_permissions(&sig_script, std::fs::Permissions::from_mode(0o755))?;
+        let sig_opts = UnkernelOptions {
+            host_binary: sig_script,
+            ..UnkernelOptions::default()
+        };
+        let prepared = prepare_unkernel_image(&sig_opts).await?;
+        assert_eq!(prepared.erofs_hash, "e1");
+        assert_eq!(prepared.snapshot_hash, "s1");
+
+        let outcome = with_unkernel_environment(&sig_opts, |env| async move {
+            let res = env.run(Command::new(["echo", "hi"])).await;
+            match res {
+                Err(Error::Execution { output, .. }) => {
+                    assert_eq!(output.stdout, b"hello");
+                    assert_eq!(output.stderr, b"err");
+                    Ok::<(), Error>(())
+                }
+                other => Err(Error::Unsupported(format!(
+                    "expected signal error: {other:?}"
+                ))),
+            }
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        outcome?;
+        Ok(())
     }
 }

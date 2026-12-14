@@ -181,6 +181,7 @@ References: [Docker Engine API](https://docs.docker.com/reference/api/engine/), 
 
 Import `Test.CLI.E2E.Unkernel` for `withUnkernelEnvironment`, `prepareUnkernelImage`, `defaultUnkernelOptions`, `unkernelRun`, `unkernelWriteFile`, `unkernelReadFile`, `unkernelPathKind`, and `unkernelReadSymlink`.
 It talks to `caseyard-unkernel` and defaults to pinned `totto2727-org/unkernel-nixos` `nixos-kw-init-slim` as non-root `user` in `/home/user` with passwordless `sudo` and `nix`.
+`Test.CLI.E2E.Unkernel` provides command, file, and physical-path operations; static driver snapshots and interactive terminals remain on the Docker `Test.CLI.E2E` backend.
 
 ## Development
 

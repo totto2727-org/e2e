@@ -47,7 +47,6 @@ type UnkernelOptions struct {
 	CPUs             int
 	User             string
 	HomeDir          string
-	PoolSize         int
 	Offline          bool
 }
 
@@ -99,9 +98,6 @@ func (o UnkernelOptions) normalize() (UnkernelOptions, error) {
 	}
 	if out.CPUs < 1 || out.CPUs > 16 {
 		return UnkernelOptions{}, fmt.Errorf("CPUs must be in 1..16, got %d", out.CPUs)
-	}
-	if out.PoolSize < 0 {
-		return UnkernelOptions{}, fmt.Errorf("PoolSize must be non-negative, got %d", out.PoolSize)
 	}
 	for _, s := range []string{
 		out.FlakeRef, out.FlakeDir, out.FlakeAttr, out.DistroFile,
@@ -196,7 +192,6 @@ type unkernelHost struct {
 
 func startUnkernelHost(ctx context.Context, opts UnkernelOptions) (*unkernelHost, error) {
 	args := append([]string{"serve"}, opts.commonArgs()...)
-	args = append(args, "--pool-size", strconv.Itoa(opts.PoolSize))
 	cmd := exec.Command(opts.HostBinary, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -236,6 +231,10 @@ func startUnkernelHost(ctx context.Context, opts UnkernelOptions) (*unkernelHost
 					readyCh <- failErr
 				}
 				h.failAll(failErr)
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				_ = cmd.Wait()
 				return
 			}
 			if !readySent && resp.Ready {
@@ -438,8 +437,11 @@ func (u *unkernelRuntime) CopyToContainer(ctx context.Context, content []byte, f
 	if err != nil {
 		return err
 	}
-	if probe.ExitCode != 0 {
+	if probe.ExitCode == 1 {
 		return fmt.Errorf("parent directory does not exist: %s", filePath)
+	}
+	if probe.ExitCode != 0 {
+		return fmt.Errorf("parent directory probe failed with exit code %d: %s", probe.ExitCode, filePath)
 	}
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)

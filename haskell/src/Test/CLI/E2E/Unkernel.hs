@@ -6,6 +6,7 @@ module Test.CLI.E2E.Unkernel
   , UnkernelOptions(..)
   , defaultUnkernelOptions
   , PreparedUnkernelImage(..)
+  , decodePreparedUnkernelImage
   , prepareUnkernelImage
   , UnkernelEnvironment
   , unkernelVmID
@@ -21,7 +22,16 @@ module Test.CLI.E2E.Unkernel
   ) where
 
 import Control.Concurrent.Async (async, cancel, waitCatch)
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Concurrent.MVar
+  ( MVar
+  , modifyMVar
+  , modifyMVar_
+  , newEmptyMVar
+  , newMVar
+  , takeMVar
+  , tryPutMVar
+  , withMVar
+  )
 import Control.Exception
 import Control.Monad (unless, void, when)
 import qualified Codec.Archive.Tar as Tar
@@ -33,7 +43,7 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as B8
 import qualified Data.ByteString.Lazy as LBS
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
 import qualified Data.Text as T
@@ -42,7 +52,7 @@ import Data.Word (Word8)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..))
 import System.FilePath.Posix (takeDirectory, takeFileName)
-import System.IO (Handle, hClose, hFlush, hGetLine, hSetBinaryMode)
+import System.IO (Handle, hClose, hFlush, hSetBinaryMode)
 import qualified System.IO as IO
 import System.Process
   ( CreateProcess(std_in, std_out, std_err)
@@ -61,6 +71,9 @@ defaultUnkernelFlakeRef = "github:totto2727-org/unkernel-nixos/a42037596628c8487
 
 defaultUnkernelFlakeAttr :: String
 defaultUnkernelFlakeAttr = "nixos-kw-init-slim"
+
+stderrTailLimit :: Int
+stderrTailLimit = 16 * 1024
 
 data UnkernelOptions = UnkernelOptions
   { unkernelFlakeDir :: Maybe FilePath
@@ -86,17 +99,23 @@ defaultUnkernelOptions = UnkernelOptions
   }
 
 data PreparedUnkernelImage = PreparedUnkernelImage
-  { preparedInputHash :: String
+  { preparedErofsHash :: String
+  , preparedSnapshotHash :: String
   , preparedErofsPath :: FilePath
   , preparedSnapshotPath :: FilePath
-  , preparedReusedErofs :: Bool
-  , preparedReusedSnapshot :: Bool
+  , preparedErofsCacheHit :: Bool
+  , preparedSnapshotCacheHit :: Bool
   } deriving (Eq, Show)
+
+data PendingState = PendingState
+  { pendingRequests :: Map.Map Int (MVar (Either E2EError Value))
+  , pendingFailure :: Maybe E2EError
+  }
 
 data UnkernelHost = UnkernelHost
   { hostStdin :: Handle
-  , hostStdout :: Handle
-  , hostLock :: MVar ()
+  , hostWriteLock :: MVar ()
+  , hostPending :: MVar PendingState
   , hostNextID :: IORef Int
   }
 
@@ -119,10 +138,10 @@ validateUnkernelOptions opts = do
     , ("unkernelHostBinary", unkernelHostBinary opts)
     ]
   case unkernelMemoryMiB opts of
-    Just m | m <= 0 -> throwIO (InvalidInput "unkernelMemoryMiB must be positive")
+    Just m | m < 48 || m > 2048 -> throwIO (InvalidInput "unkernelMemoryMiB must be in 48..2048")
     _ -> pure ()
   case unkernelVcpus opts of
-    Just v | v <= 0 -> throwIO (InvalidInput "unkernelVcpus must be positive")
+    Just v | v < 1 || v > 16 -> throwIO (InvalidInput "unkernelVcpus must be in 1..16")
     _ -> pure ()
   where
     validateOptString (_, Nothing) = pure ()
@@ -158,6 +177,30 @@ buildSubcommandArgs subcommand opts =
     optFlag _ Nothing = []
     optFlag flag (Just v) = [flag, v]
 
+trimAscii :: BS.ByteString -> BS.ByteString
+trimAscii = BS.dropWhile isSpace . BS.dropWhileEnd isSpace
+  where
+    isSpace b = b == 32 || b == 9 || b == 10 || b == 13
+
+decodePreparedUnkernelImage :: BS.ByteString -> Either String PreparedUnkernelImage
+decodePreparedUnkernelImage raw = do
+  let nonEmptyLines = filter (not . BS.null) (map trimAscii (B8.lines raw))
+  lastLine <- case reverse nonEmptyLines of
+    (l : _) -> Right l
+    [] -> Left "empty output from caseyard-unkernel prepare"
+  value <- either (Left . ("prepare JSON: " ++)) Right (eitherDecodeStrict' lastLine)
+  either (Left . ("prepare fields: " ++)) Right (parseEither parser value)
+  where
+    parser :: Value -> Parser PreparedUnkernelImage
+    parser = withObject "PreparedUnkernelImage" $ \o ->
+      PreparedUnkernelImage
+        <$> o .: "erofsHash"
+        <*> o .: "snapshotHash"
+        <*> o .: "erofsPath"
+        <*> o .: "snapshotPath"
+        <*> o .: "erofsCacheHit"
+        <*> o .: "snapshotCacheHit"
+
 prepareUnkernelImage :: UnkernelOptions -> IO PreparedUnkernelImage
 prepareUnkernelImage opts = do
   validateUnkernelOptions opts
@@ -173,26 +216,44 @@ prepareUnkernelImage opts = do
       hSetBinaryMode hErr True
       outAsync <- async (BS.hGetContents hOut)
       errAsync <- async (BS.hGetContents hErr)
-      code <- waitForProcess ph
-      outBytes <- either (throwIO . Infrastructure . show) pure =<< waitCatch outAsync
-      errBytes <- either (throwIO . Infrastructure . show) pure =<< waitCatch errAsync
-      case code of
-        ExitSuccess -> decodePrepared outBytes
-        ExitFailure n ->
-          throwIO (Infrastructure ("caseyard-unkernel prepare failed (exit " ++ show n ++ "): " ++ B8.unpack errBytes))
-    _ -> throwIO (Infrastructure "failed to capture caseyard-unkernel prepare pipes")
+      let reap = do
+            void (try (terminateProcess ph) :: IO (Either SomeException ()))
+            void (try (waitForProcess ph) :: IO (Either SomeException ExitCode))
+            cancel outAsync
+            cancel errAsync
+      (`onException` reap) $ do
+        code <- waitForProcess ph
+        outBytes <- either (throwIO . Infrastructure . show) pure =<< waitCatch outAsync
+        errBytes <- either (throwIO . Infrastructure . show) pure =<< waitCatch errAsync
+        case code of
+          ExitSuccess -> either (throwIO . Infrastructure) pure (decodePreparedUnkernelImage outBytes)
+          ExitFailure n ->
+            throwIO (Infrastructure ("caseyard-unkernel prepare failed (exit " ++ show n ++ "): " ++ B8.unpack errBytes))
+    _ -> do
+      void (try (terminateProcess ph) :: IO (Either SomeException ()))
+      void (try (waitForProcess ph) :: IO (Either SomeException ExitCode))
+      throwIO (Infrastructure "failed to capture caseyard-unkernel prepare pipes")
+
+failAllPending :: MVar PendingState -> MVar (Either E2EError ()) -> E2EError -> IO ()
+failAllPending pendingVar readyVar err = do
+  void (tryPutMVar readyVar (Left err))
+  waiters <- modifyMVar pendingVar $ \st ->
+    pure (PendingState Map.empty (Just err), Map.elems (pendingRequests st))
+  mapM_ (\mv -> void (tryPutMVar mv (Left err))) waiters
+
+drainStderrTail :: Handle -> IORef BS.ByteString -> IO ()
+drainStderrTail hErr tailRef = loop
   where
-    decodePrepared bytes = do
-      value <- either (throwIO . Infrastructure . ("prepare JSON: " ++)) pure (eitherDecodeStrict' bytes)
-      either (throwIO . Infrastructure . ("prepare fields: " ++)) pure (parseEither parser value)
-    parser :: Value -> Parser PreparedUnkernelImage
-    parser = withObject "PreparedUnkernelImage" $ \o ->
-      PreparedUnkernelImage
-        <$> o .: "inputHash"
-        <*> o .: "erofsPath"
-        <*> o .: "snapshotPath"
-        <*> o .: "reusedErofs"
-        <*> o .: "reusedSnapshot"
+    loop = do
+      chunk <- BS.hGetSome hErr 4096
+      unless (BS.null chunk) $ do
+        atomicModifyIORef' tailRef $ \prev ->
+          let combined = prev <> chunk
+              trimmed = if BS.length combined > stderrTailLimit
+                then BS.drop (BS.length combined - stderrTailLimit) combined
+                else combined
+           in (trimmed, ())
+        loop
 
 withUnkernelEnvironment :: UnkernelOptions -> (UnkernelEnvironment -> IO a) -> IO a
 withUnkernelEnvironment opts use = do
@@ -211,12 +272,62 @@ withUnkernelEnvironment opts use = do
         hSetBinaryMode hIn True
         hSetBinaryMode hOut True
         hSetBinaryMode hErr True
-        stderrDrainer <- async (void (BS.hGetContents hErr))
-        lock <- newMVar ()
+        stderrTailRef <- newIORef BS.empty
+        stderrDrainer <- async (void (try (drainStderrTail hErr stderrTailRef) :: IO (Either SomeException ())))
+        writeLock <- newMVar ()
+        pendingVar <- newMVar (PendingState Map.empty Nothing)
+        readyVar <- newEmptyMVar
         nextID <- newIORef 1
-        let host = UnkernelHost hIn hOut lock nextID
+        let host = UnkernelHost hIn writeLock pendingVar nextID
+            parseEnvelope = withObject "HostResponse" $ \o ->
+              (,,,) <$> o .:? "ready" <*> o .:? "id" <*> o .:? "ok" .!= False <*> o .:? "error"
+            readerLoop = do
+              lineRes <- try (B8.hGetLine hOut) :: IO (Either IOException BS.ByteString)
+              case lineRes of
+                Left _ -> do
+                  tailBytes <- readIORef stderrTailRef
+                  let suffix = if BS.null (trimAscii tailBytes)
+                        then ""
+                        else ": " ++ B8.unpack (trimAscii tailBytes)
+                  failAllPending pendingVar readyVar (Infrastructure ("caseyard-unkernel host exited unexpectedly" ++ suffix))
+                Right rawLine -> do
+                  let line = trimAscii rawLine
+                  if BS.null line
+                    then readerLoop
+                    else case eitherDecodeStrict' line of
+                      Left decodeErr ->
+                        failAllPending pendingVar readyVar (Infrastructure ("host JSON: " ++ decodeErr))
+                      Right val -> case parseEither parseEnvelope val of
+                        Left envErr ->
+                          failAllPending pendingVar readyVar (Infrastructure ("host envelope: " ++ envErr))
+                        Right (Just True, _, _, _) -> do
+                          void (tryPutMVar readyVar (Right ()))
+                          readerLoop
+                        Right (_, Just 0, False, mErrMsg) ->
+                          failAllPending pendingVar readyVar (Infrastructure (maybe "unkernel protocol error" id mErrMsg))
+                        Right (_, Just respID, ok, mErrMsg) -> do
+                          mWaiter <- modifyMVar pendingVar $ \st ->
+                            pure (st { pendingRequests = Map.delete respID (pendingRequests st) }, Map.lookup respID (pendingRequests st))
+                          case mWaiter of
+                            Just mv ->
+                              let outcome = if ok
+                                    then Right val
+                                    else Left (Infrastructure (maybe "unkernel host error" id mErrMsg))
+                               in void (tryPutMVar mv outcome)
+                            Nothing -> pure ()
+                          readerLoop
+                        Right _ -> readerLoop
+        stdoutReader <- async readerLoop
         vmRef <- newIORef (Nothing :: Maybe String)
-        let cleanup = do
+        let forceReap = do
+              void (try (hClose hIn) :: IO (Either SomeException ()))
+              void (try (hClose hOut) :: IO (Either SomeException ()))
+              void (try (hClose hErr) :: IO (Either SomeException ()))
+              void (try (terminateProcess ph) :: IO (Either SomeException ()))
+              void (try (timeout 5000000 (waitForProcess ph)) :: IO (Either SomeException (Maybe ExitCode)))
+              cancel stdoutReader
+              cancel stderrDrainer
+            cleanup = (`finally` forceReap) $ do
               cleanupDeadline <- newDeadline 30
               mVm <- atomicModifyIORef' vmRef (\v -> (Nothing, v))
               bounded cleanupDeadline $ do
@@ -224,19 +335,9 @@ withUnkernelEnvironment opts use = do
                   Just vid -> void (try (hostRequest host (object ["op" .= ("close" :: String), "vmId" .= vid])) :: IO (Either SomeException Value))
                   Nothing -> pure ()
                 void (try (hostRequest host (object ["op" .= ("shutdown" :: String)])) :: IO (Either SomeException Value))
-                void (try (hClose hIn) :: IO (Either SomeException ()))
-                void (try (hClose hOut) :: IO (Either SomeException ()))
-                void (try (terminateProcess ph) :: IO (Either SomeException ()))
-                void (try (waitForProcess ph) :: IO (Either SomeException ExitCode))
-                cancel stderrDrainer
         result <- try $ restore $ do
-          -- Wait for ready handshake
-          bounded deadline $ do
-            line <- hGetLine hOut
-            val <- either (throwIO . Infrastructure . ("ready JSON: " ++)) pure (eitherDecodeStrict' (B8.pack line))
-            ready <- either (throwIO . Infrastructure . ("ready field: " ++)) pure
-              (parseEither (withObject "ready" (.: "ready")) val)
-            unless ready (throwIO (Infrastructure "unkernel host did not report ready"))
+          readyRes <- bounded deadline (takeMVar readyVar)
+          either throwIO pure readyRes
           openVal <- bounded deadline (hostRequest host (object ["op" .= ("open" :: String)]))
           vmId <- either (throwIO . Infrastructure . ("open response: " ++)) pure
             (parseEither (withObject "open" (.: "vmId")) openVal)
@@ -255,37 +356,32 @@ withUnkernelEnvironment opts use = do
             throwIO (err :: SomeException)
       _ -> do
         void (try (terminateProcess ph) :: IO (Either SomeException ()))
+        void (try (waitForProcess ph) :: IO (Either SomeException ExitCode))
         throwIO (Infrastructure "failed to open caseyard-unkernel serve pipes")
 
 hostRequest :: UnkernelHost -> Value -> IO Value
-hostRequest host payload = withMVar (hostLock host) $ \_ -> do
+hostRequest host payload = do
   reqID <- atomicModifyIORef' (hostNextID host) (\n -> (n + 1, n))
-  let reqObj = case payload of
-        Object km -> Object (KM.insert "id" (toJSON reqID) km)
-        _ -> object ["id" .= reqID]
-      encoded = LBS.toStrict (encode reqObj) <> "\n"
-  BS.hPut (hostStdin host) encoded
-  hFlush (hostStdin host)
-  readMatching reqID
-  where
-    readMatching reqID = do
-      line <- hGetLine (hostStdout host)
-      if null line
-        then readMatching reqID
-        else do
-          val <- either (throwIO . Infrastructure . ("host JSON: " ++)) pure (eitherDecodeStrict' (B8.pack line))
-          parsed <- either (throwIO . Infrastructure . ("host envelope: " ++)) pure (parseEither parseEnvelope val)
-          case parsed of
-            (Just respID, ok, mErr)
-              | respID == reqID ->
-                  if ok
-                    then pure val
-                    else throwIO (Infrastructure (maybe "unkernel host error" id mErr))
-              | respID == 0 && not ok ->
-                  throwIO (Infrastructure (maybe "unkernel protocol error" id mErr))
-            _ -> readMatching reqID
-    parseEnvelope = withObject "HostResponse" $ \o ->
-      (,,) <$> o .:? "id" <*> o .:? "ok" .!= False <*> o .:? "error"
+  respVar <- newEmptyMVar
+  registered <- modifyMVar (hostPending host) $ \st ->
+    case pendingFailure st of
+      Just err -> pure (st, Left err)
+      Nothing -> pure (st { pendingRequests = Map.insert reqID respVar (pendingRequests st) }, Right ())
+  case registered of
+    Left err -> throwIO err
+    Right () -> do
+      let unregister = modifyMVar_ (hostPending host) $ \st ->
+            pure (st { pendingRequests = Map.delete reqID (pendingRequests st) })
+          reqObj = case payload of
+            Object km -> Object (KM.insert "id" (toJSON reqID) km)
+            _ -> object ["id" .= reqID]
+          encoded = LBS.toStrict (encode reqObj) <> "\n"
+      (`onException` unregister) $ do
+        withMVar (hostWriteLock host) $ \_ -> do
+          BS.hPut (hostStdin host) encoded
+          hFlush (hostStdin host)
+        res <- takeMVar respVar
+        either throwIO pure res
 
 parseEnvEntries :: [String] -> IO (Map.Map String String)
 parseEnvEntries entries = Map.fromList <$> mapM splitEntry entries
@@ -298,6 +394,9 @@ parseEnvEntries entries = Map.fromList <$> mapM splitEntry entries
 unkernelExecRaw :: UnkernelEnvironment -> Command -> Maybe BS.ByteString -> IO Result
 unkernelExecRaw (UnkernelEnvironment host vmId deadline) command mStdin = do
   validateCommand command
+  case workingDir command of
+    Just "" -> throwIO (InvalidInput "working directory must not be empty")
+    _ -> pure ()
   envMap <- parseEnvEntries (env command)
   let baseFields =
         [ "op" .= ("exec" :: String)
@@ -307,15 +406,30 @@ unkernelExecRaw (UnkernelEnvironment host vmId deadline) command mStdin = do
         ]
       cwdField = maybe [] (\d -> ["cwd" .= d]) (workingDir command)
       stdinField = maybe [] (\b -> ["stdinBase64" .= TE.decodeUtf8 (encodeBase64 b)]) mStdin
-  val <- bounded deadline (hostRequest host (object (baseFields ++ cwdField ++ stdinField)))
-  (code, outB64, errB64) <- either (throwIO . Infrastructure . ("exec response: " ++)) pure (parseEither parseExec val)
-  outBytes <- either (throwIO . Infrastructure . ("stdout base64: " ++)) pure (decodeBase64 (TE.encodeUtf8 outB64))
-  errBytes <- either (throwIO . Infrastructure . ("stderr base64: " ++)) pure (decodeBase64 (TE.encodeUtf8 errB64))
-  pure (Result code outBytes errBytes)
+      execute = do
+        val <- bounded deadline (hostRequest host (object (baseFields ++ cwdField ++ stdinField)))
+        (mCode, mSignal, outB64, errB64) <- either (throwIO . Infrastructure . ("exec response: " ++)) pure (parseEither parseExec val)
+        outBytes <- either (throwIO . Infrastructure . ("stdout base64: " ++)) pure (decodeBase64 (TE.encodeUtf8 outB64))
+        errBytes <- either (throwIO . Infrastructure . ("stderr base64: " ++)) pure (decodeBase64 (TE.encodeUtf8 errB64))
+        case mCode of
+          Just code -> pure (Result code outBytes errBytes)
+          Nothing ->
+            let reason = Infrastructure ("command terminated by signal " ++ maybe "unknown" show mSignal)
+             in throwIO (ExecutionFailed (toException reason) (Output outBytes errBytes))
+  execute `catch` \(failure :: SomeException) ->
+    case fromException failure of
+      Just (_ :: SomeAsyncException) -> throwIO failure
+      Nothing -> case fromException failure of
+        Just (DeadlineExceeded _) -> throwIO failure
+        Just (InvalidInput _) -> throwIO failure
+        Just (ExecutionFailed _ _) -> throwIO failure
+        _ -> throwIO (ExecutionFailed failure (Output BS.empty BS.empty))
   where
+    parseExec :: Value -> Parser (Maybe Int, Maybe Int, T.Text, T.Text)
     parseExec = withObject "ExecResponse" $ \o ->
-      (,,)
-        <$> o .: "exitCode"
+      (,,,)
+        <$> o .:? "exitCode"
+        <*> o .:? "signal"
         <*> o .:? "stdoutBase64" .!= T.empty
         <*> o .:? "stderrBase64" .!= T.empty
 
@@ -332,7 +446,10 @@ unkernelWriteFile environment path bytes = do
   let entry = (Tar.fileEntry tarPath (LBS.fromStrict bytes)) { Tar.entryPermissions = 0o644 }
       archive = LBS.toStrict (Tar.write [entry])
   dirCheck <- unkernelRun environment (Command ["test", "-d", parent] Nothing [])
-  unless (exitCode dirCheck == 0) (throwIO (Infrastructure ("target directory does not exist: " ++ parent)))
+  case exitCode dirCheck of
+    0 -> pure ()
+    1 -> throwIO (Infrastructure ("target directory does not exist: " ++ parent))
+    code -> throwIO (Infrastructure ("target directory probe failed with exit code " ++ show code ++ ": " ++ parent))
   extracted <- unkernelExecRaw environment
     (Command ["tar", "-x", "-p", "--no-same-owner", "-f", "-", "-C", parent] Nothing [])
     (Just archive)

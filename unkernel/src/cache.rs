@@ -189,6 +189,9 @@ pub fn default_cache_dir() -> PathBuf {
 }
 
 /// Compute a deterministic SHA-256 hash for a remote/pinned Nix flake reference and attribute.
+///
+/// Note: Callers should pin `flake_ref` to an immutable revision (such as a 40-character commit SHA,
+/// matching `DEFAULT_FLAKE_REF`) so cache entries invalidate deterministically when upstream changes.
 #[must_use]
 pub fn hash_flake_ref(flake_ref: &str, attr: &str) -> String {
     let mut hasher = Sha256::new();
@@ -419,7 +422,7 @@ fn build_installable_erofs(
     if offline {
         cmd.arg("--offline");
     }
-    cmd.arg(installable);
+    cmd.arg("--").arg(installable);
     let output = cmd
         .output()
         .map_err(|err| Error::NixBuild(format!("failed to invoke nix build: {err}")))?;

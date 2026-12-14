@@ -5,7 +5,7 @@ default:
 
 fix:
     golangci-lint fmt
-    golangci-lint run --build-tags=e2e --fix ./...
+    golangci-lint run --build-tags=e2e,unkernel --fix ./...
 
 check:
     golangci-lint fmt --diff

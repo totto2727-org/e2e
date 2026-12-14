@@ -1,10 +1,24 @@
 {-# LANGUAGE OverloadedStrings #-}
 module UnkernelSpec (spec) where
 
+import Control.Concurrent.Async (concurrently)
+import Control.Exception (bracket, try)
 import qualified Data.ByteString as BS
+import System.Process (callProcess)
 import Test.Hspec
-import Test.CLI.E2E (E2EError(..))
+import Test.CLI.E2E (Command(..), E2EError(..), Output(..), Result(..))
 import Test.CLI.E2E.Unkernel
+
+withTempScript :: String -> String -> (FilePath -> IO a) -> IO a
+withTempScript name body action =
+  bracket
+    (do
+      let path = "/tmp/caseyard-hs-unkernel-" ++ name
+      writeFile path body
+      callProcess "chmod" ["0755", path]
+      pure path)
+    (\path -> callProcess "rm" ["-f", path])
+    action
 
 spec :: Spec
 spec = describe "Test.CLI.E2E.Unkernel" $ do
@@ -19,10 +33,66 @@ spec = describe "Test.CLI.E2E.Unkernel" $ do
           , unkernelFlakeRef = Just "github:org/repo"
           }
     validateUnkernelOptions conflicting `shouldThrow` isInvalidInput
-    validateUnkernelOptions (defaultUnkernelOptions { unkernelMemoryMiB = Just 0 }) `shouldThrow` isInvalidInput
-    validateUnkernelOptions (defaultUnkernelOptions { unkernelVcpus = Just (-1) }) `shouldThrow` isInvalidInput
+    validateUnkernelOptions (defaultUnkernelOptions { unkernelMemoryMiB = Just 16 }) `shouldThrow` isInvalidInput
+    validateUnkernelOptions (defaultUnkernelOptions { unkernelMemoryMiB = Just 4096 }) `shouldThrow` isInvalidInput
+    validateUnkernelOptions (defaultUnkernelOptions { unkernelVcpus = Just 0 }) `shouldThrow` isInvalidInput
+    validateUnkernelOptions (defaultUnkernelOptions { unkernelVcpus = Just 32 }) `shouldThrow` isInvalidInput
     validateUnkernelOptions (defaultUnkernelOptions { unkernelFlakeAttr = Just "" }) `shouldThrow` isInvalidInput
     validateUnkernelOptions (defaultUnkernelOptions { unkernelCacheDir = Just "bad\0path" }) `shouldThrow` isInvalidInput
+
+  it "decodes caseyard-unkernel prepare JSON from the last non-empty stdout line" $ do
+    let raw = "warning: noisy line\n{\"erofsHash\":\"eh1\",\"snapshotHash\":\"sh1\",\"erofsPath\":\"/tmp/e.erofs\",\"snapshotPath\":\"/tmp/s.ukram\",\"erofsCacheHit\":true,\"snapshotCacheHit\":false}\n"
+    decodePreparedUnkernelImage raw `shouldBe` Right PreparedUnkernelImage
+      { preparedErofsHash = "eh1"
+      , preparedSnapshotHash = "sh1"
+      , preparedErofsPath = "/tmp/e.erofs"
+      , preparedSnapshotPath = "/tmp/s.ukram"
+      , preparedErofsCacheHit = True
+      , preparedSnapshotCacheHit = False
+      }
+
+  it "supports concurrent execs, preserves partial output on signal termination, and rejects empty workingDir" $ do
+    let mockHost = unlines
+          [ "#!/bin/sh"
+          , "if [ \"$1\" = \"prepare\" ]; then"
+          , "  echo '{\"erofsHash\":\"e1\",\"snapshotHash\":\"s1\",\"erofsPath\":\"/tmp/e.erofs\",\"snapshotPath\":\"/tmp/s.ukram\",\"erofsCacheHit\":true,\"snapshotCacheHit\":true}'"
+          , "  exit 0"
+          , "fi"
+          , "echo '{\"ready\":true}'"
+          , "while IFS= read -r line; do"
+          , "  id=$(echo \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')"
+          , "  case \"$line\" in"
+          , "    *'\"op\":\"open\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"vmId\\\":\\\"vm-1\\\"}\" ;;"
+          , "    *'\"slow\"'*) (sleep 0.2; echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":0,\\\"stdoutBase64\\\":\\\"c2xvdw==\\\",\\\"stderrBase64\\\":\\\"\\\"}\") & ;;"
+          , "    *'\"fast\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":0,\\\"stdoutBase64\\\":\\\"ZmFzdA==\\\",\\\"stderrBase64\\\":\\\"\\\"}\" ;;"
+          , "    *'\"sig\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":null,\\\"signal\\\":9,\\\"stdoutBase64\\\":\\\"aGVsbG8=\\\",\\\"stderrBase64\\\":\\\"ZXJy\\\"}\" ;;"
+          , "    *'\"op\":\"close\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true}\" ;;"
+          , "    *'\"op\":\"shutdown\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true}\"; exit 0 ;;"
+          , "  esac"
+          , "done"
+          ]
+    withTempScript "mock-host.sh" mockHost $ \scriptPath -> do
+      let opts = defaultUnkernelOptions { unkernelHostBinary = Just scriptPath }
+      prepared <- prepareUnkernelImage opts
+      preparedErofsHash prepared `shouldBe` "e1"
+      preparedSnapshotHash prepared `shouldBe` "s1"
+
+      withUnkernelEnvironment opts $ \uEnv -> do
+        -- Empty workingDir rejected before daemon exec
+        unkernelRun uEnv (Command ["fast"] (Just "") []) `shouldThrow` isInvalidInput
+
+        -- Concurrent execs on the same VM must not deadlock (out-of-order reply)
+        (slowRes, fastRes) <- concurrently
+          (unkernelRun uEnv (Command ["slow"] Nothing []))
+          (unkernelRun uEnv (Command ["fast"] Nothing []))
+        slowRes `shouldBe` Result 0 "slow" ""
+        fastRes `shouldBe` Result 0 "fast" ""
+
+        -- Signal termination surfaces ExecutionFailed with partial stdout/stderr
+        sigRes <- try (unkernelRun uEnv (Command ["sig"] Nothing [])) :: IO (Either E2EError Result)
+        case sigRes of
+          Left (ExecutionFailed _ out) -> out `shouldBe` Output "hello" "err"
+          other -> expectationFailure ("expected ExecutionFailed with partial output, got: " ++ show other)
 
   it "roundtrips arbitrary binary bytes through Base64" $ do
     let samples =
