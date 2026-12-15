@@ -13,10 +13,12 @@ const successfulExitCode = 0
 const minByteValue = 0
 const maxByteValue = 255
 
-const isStagingDirectory = Schema.is(Schema.String.check(Schema.isPattern(/^\/tmp\/caseyard-driver-[A-Za-z0-9]+$/u)))
+const isStagingDirectory = Schema.is(
+  Schema.String.check(Schema.isPattern(/^\/tmp\/caseyard-guest-driver-[A-Za-z0-9]+$/u)),
+)
 
 const stageDriverPath = async (environment: Environment): Promise<string> => {
-  const directory = await environment.run({ args: ['mktemp', '-d', '/tmp/caseyard-driver-XXXXXXXXXX'] })
+  const directory = await environment.run({ args: ['mktemp', '-d', '/tmp/caseyard-guest-driver-XXXXXXXXXX'] })
   const path = directory.stdout.trimEnd()
   if (directory.exitCode !== successfulExitCode || !isStagingDirectory(path)) {
     throw new DriverInstallationError({ message: `Driver staging failed: ${directory.stderr}` })

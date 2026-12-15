@@ -144,7 +144,7 @@ export const scoped = async (action: (environment: Environment) => Promise<void>
 
 export const installMock = async (env: Environment): Promise<void> => {
   mocks.container.exec
-    .mockResolvedValueOnce({ ...empty, stdout: '/tmp/caseyard-driver-test\n' })
+    .mockResolvedValueOnce({ ...empty, stdout: '/tmp/caseyard-guest-driver-test\n' })
     .mockResolvedValueOnce({ ...empty })
     .mockResolvedValueOnce({ ...empty })
   await installDriver(env, Buffer.from('executable'))

@@ -44,7 +44,7 @@ fn nix_erofs_hash_cache_snapshot_cloning_and_user_contract() {
     let Ok((probe_vm, restore_ms)) = clone_probe else {
         panic!("clone_vm failed: {:?}", clone_probe.err());
     };
-    eprintln!("[caseyard-unkernel] nixos-kw-init-slim RamSnapshot restore: {restore_ms} ms");
+    eprintln!("[caseyard-unkernel-driver] nixos-kw-init-slim RamSnapshot restore: {restore_ms} ms");
     probe_vm.shutdown();
 
     let first_case = runtime.with_environment(|env| -> Result<(), caseyard_unkernel::Error> {

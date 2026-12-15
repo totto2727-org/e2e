@@ -1,4 +1,4 @@
-//! Async NixOS EROFS + `unkernel-rs` backend for Caseyard over the `caseyard-unkernel` NDJSON host.
+//! Async NixOS EROFS + `unkernel-rs` backend for Caseyard over the `caseyard-unkernel-driver` NDJSON host.
 
 use crate::{
     CASE_BUDGET, CLEANUP_LOCK_BUDGET, CancelOnDrop, Command, CommandResult, Error,
@@ -57,7 +57,7 @@ impl Default for UnkernelOptions {
             distro_file: None,
             cache_dir: None,
             unkernel_cache_dir: None,
-            host_binary: PathBuf::from("caseyard-unkernel"),
+            host_binary: PathBuf::from("caseyard-unkernel-driver"),
             memory_mib: 128,
             cpus: 1,
             user: "user".to_string(),
@@ -179,7 +179,7 @@ pub async fn prepare_image(options: &UnkernelOptions) -> Result<PreparedUnkernel
         .await?;
     if !output.status.success() {
         return Err(Error::Unsupported(format!(
-            "caseyard-unkernel prepare failed ({}): {}",
+            "caseyard-unkernel-driver prepare failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )));
@@ -189,7 +189,9 @@ pub async fn prepare_image(options: &UnkernelOptions) -> Result<PreparedUnkernel
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
-        .ok_or_else(|| Error::Unsupported("empty output from caseyard-unkernel prepare".into()))?;
+        .ok_or_else(|| {
+            Error::Unsupported("empty output from caseyard-unkernel-driver prepare".into())
+        })?;
     serde_json::from_str(line)
         .map_err(|err| Error::Unsupported(format!("invalid prepare JSON: {err}")))
 }
@@ -293,9 +295,9 @@ fn spawn_stdout_reader(
                         .trim()
                         .to_string();
                     let msg = if tail.is_empty() {
-                        "caseyard-unkernel host exited unexpectedly".to_string()
+                        "caseyard-unkernel-driver host exited unexpectedly".to_string()
                     } else {
-                        format!("caseyard-unkernel host exited unexpectedly: {tail}")
+                        format!("caseyard-unkernel-driver host exited unexpectedly: {tail}")
                     };
                     if let Some(tx) = ready_slot.take() {
                         let _ = tx.send(Err(msg.clone()));
@@ -366,7 +368,7 @@ impl UnkernelHost {
             Err(_) => {
                 let _ = child.kill().await;
                 Err(Error::Unsupported(
-                    "caseyard-unkernel host closed before ready".into(),
+                    "caseyard-unkernel-driver host closed before ready".into(),
                 ))
             }
         }
@@ -399,7 +401,7 @@ impl UnkernelHost {
                     Ok(resp)
                 } else {
                     Err(Error::Unsupported(resp.error.unwrap_or_else(|| {
-                        "caseyard-unkernel request failed".into()
+                        "caseyard-unkernel-driver request failed".into()
                     })))
                 }
             }

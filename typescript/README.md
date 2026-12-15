@@ -5,11 +5,11 @@ It implements the [shared contract](../README.md) without a test-framework depen
 
 ## Setup
 
-| Requirement    | Consumer setup                                                       |
-| -------------- | -------------------------------------------------------------------- |
-| Runtime        | Node.js 24 or newer.                                                 |
-| Backend        | Nix and `caseyard-unkernel` on `PATH` (or via `options.hostBinary`). |
-| Test framework | Vitest (or any framework that awaits promises).                      |
+| Requirement    | Consumer setup                                                              |
+| -------------- | --------------------------------------------------------------------------- |
+| Runtime        | Node.js 24 or newer.                                                        |
+| Backend        | Nix and `caseyard-unkernel-driver` on `PATH` (or via `options.hostBinary`). |
+| Test framework | Vitest (or any framework that awaits promises).                             |
 
 ```json
 {
@@ -46,7 +46,7 @@ test('greeting', async ({ signal }) => {
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | `withEnvironment(action, options?)`                                 | Clone a fresh guest VM from the cached `.ukram` snapshot and run `action`.            |
 | `prepareImage(options?)`                                            | Build or reuse the hash-cached EROFS image and `.ukram` RAM snapshot.                 |
-| `closeHosts()`                                                      | Shut down pooled `caseyard-unkernel` host daemons started by this process.            |
+| `closeHosts()`                                                      | Shut down pooled `caseyard-unkernel-driver` host daemons started by this process.     |
 | `installDriver(env, bytes)`                                         | Stage the static Linux driver inside the guest for `env.snapshot` and `withTerminal`. |
 | `withTerminal(env, cmd, options, action)`                           | Run an interactive PTY terminal session via the installed static driver.              |
 | `UnkernelError`, `DeadlineError`, `ExecutionError`, `TerminalError` | Typed infrastructure, deadline, execution, and terminal errors.                       |

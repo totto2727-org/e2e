@@ -25,7 +25,7 @@ const (
 	DefaultUnkernelFlakeRef = "github:totto2727-org/unkernel-nixos/a42037596628c8487d413bf12d46b7b68cbb2034"
 	// DefaultUnkernelFlakeAttr selects the kw-init slim NixOS variant.
 	DefaultUnkernelFlakeAttr = "nixos-kw-init-slim"
-	defaultUnkernelBinary    = "caseyard-unkernel"
+	defaultUnkernelBinary    = "caseyard-unkernel-driver"
 	defaultUnkernelMemoryMiB = 128
 	defaultUnkernelCPUs      = 1
 	defaultUnkernelUser      = "user"
@@ -151,11 +151,11 @@ func PrepareImage(ctx context.Context, options UnkernelOptions) (PreparedUnkerne
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return PreparedUnkernelImage{}, fmt.Errorf("caseyard-unkernel prepare: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return PreparedUnkernelImage{}, fmt.Errorf("caseyard-unkernel-driver prepare: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[len(lines)-1]) == "" {
-		return PreparedUnkernelImage{}, errors.New("caseyard-unkernel prepare returned empty output")
+		return PreparedUnkernelImage{}, errors.New("caseyard-unkernel-driver prepare returned empty output")
 	}
 	var prepared PreparedUnkernelImage
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &prepared); err != nil {
@@ -206,7 +206,7 @@ func startUnkernelHost(ctx context.Context, opts UnkernelOptions) (*unkernelHost
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start caseyard-unkernel: %w", err)
+		return nil, fmt.Errorf("start caseyard-unkernel-driver: %w", err)
 	}
 
 	h := &unkernelHost{
@@ -259,7 +259,7 @@ func startUnkernelHost(ctx context.Context, opts UnkernelOptions) (*unkernelHost
 			waitErr = errors.Join(scanErr, waitErr)
 		}
 		if waitErr == nil {
-			waitErr = errors.New("caseyard-unkernel host exited")
+			waitErr = errors.New("caseyard-unkernel-driver host exited")
 		} else if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			waitErr = fmt.Errorf("%w: %s", waitErr, msg)
 		}
@@ -543,7 +543,7 @@ func NewEnvironment(t *testing.T, options UnkernelOptions) *Environment {
 		t.Fatal(err)
 	}
 	if openResp.VMID == "" {
-		t.Fatal("caseyard-unkernel open returned empty vmId")
+		t.Fatal("caseyard-unkernel-driver open returned empty vmId")
 	}
 	vmID := openResp.VMID
 	t.Cleanup(func() {

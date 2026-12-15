@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-unkernel-driver:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            asset: caseyard-unkernel-driver-linux-aarch64
+          - os: ubuntu-latest
+            asset: caseyard-unkernel-driver-linux-amd64
+          - os: macos-latest
+            asset: caseyard-unkernel-driver-darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Rust
+        uses: totto2727-org/monorepo/.github/actions/setup-rust@main
+        with:
+          toolchain: stable
+          workspaces: unkernel
+
+      - name: Build caseyard-unkernel-driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path unkernel/Cargo.toml --bin caseyard-unkernel-driver
+          mkdir -p dist
+          cp unkernel/target/release/caseyard-unkernel-driver "dist/${{ matrix.asset }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  build-guest-driver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Nix
+        uses: totto2727-org/monorepo/.github/actions/setup-nix@main
+        with:
+          dev-shell: ci
+
+      - name: Build caseyard-guest-driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          eval "$(nix print-dev-env "$GITHUB_WORKSPACE#ci")"
+          mkdir -p dist
+          (
+            cd go
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o "$GITHUB_WORKSPACE/dist/caseyard-guest-driver-linux-aarch64" ./cmd/caseyard-guest-driver
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$GITHUB_WORKSPACE/dist/caseyard-guest-driver-linux-amd64" ./cmd/caseyard-guest-driver
+          )
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: caseyard-guest-driver
+          path: dist/caseyard-guest-driver-linux-*
+
+  release:
+    needs:
+      - build-unkernel-driver
+      - build-guest-driver
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x dist/caseyard-*
+          (cd dist && sha256sum caseyard-* > SHA256SUMS)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3.0.6
+        with:
+          files: dist/*
+          generate_release_notes: true

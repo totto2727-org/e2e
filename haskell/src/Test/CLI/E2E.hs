@@ -133,12 +133,12 @@ resolveHostBinary :: UnkernelOptions -> IO FilePath
 resolveHostBinary opts = case unkernelHostBinary opts of
   Just bin -> pure bin
   Nothing -> do
-    fromEnv <- lookupEnv "CASEYARD_UNKERNEL_BIN"
+    fromEnv <- lookupEnv "CASEYARD_UNKERNEL_DRIVER_BIN"
     case fromEnv of
       Just bin | not (null bin) -> do
         validateString bin
         pure bin
-      _ -> pure "caseyard-unkernel"
+      _ -> pure "caseyard-unkernel-driver"
 
 buildSubcommandArgs :: String -> UnkernelOptions -> [String]
 buildSubcommandArgs subcommand opts =
@@ -171,7 +171,7 @@ decodePreparedUnkernelImage raw = do
   let nonEmptyLines = filter (not . BS.null) (map trimAscii (B8.lines raw))
   lastLine <- case reverse nonEmptyLines of
     (l : _) -> Right l
-    [] -> Left "empty output from caseyard-unkernel prepare"
+    [] -> Left "empty output from caseyard-unkernel-driver prepare"
   value <- either (Left . ("prepare JSON: " ++)) Right (eitherDecodeStrict' lastLine)
   either (Left . ("prepare fields: " ++)) Right (parseEither parser value)
   where
@@ -212,11 +212,11 @@ prepareImage opts = do
         case code of
           ExitSuccess -> either (throwIO . Infrastructure) pure (decodePreparedUnkernelImage outBytes)
           ExitFailure n ->
-            throwIO (Infrastructure ("caseyard-unkernel prepare failed (exit " ++ show n ++ "): " ++ B8.unpack errBytes))
+            throwIO (Infrastructure ("caseyard-unkernel-driver prepare failed (exit " ++ show n ++ "): " ++ B8.unpack errBytes))
     _ -> do
       void (try (terminateProcess ph) :: IO (Either SomeException ()))
       void (try (waitForProcess ph) :: IO (Either SomeException ExitCode))
-      throwIO (Infrastructure "failed to capture caseyard-unkernel prepare pipes")
+      throwIO (Infrastructure "failed to capture caseyard-unkernel-driver prepare pipes")
 
 failAllPending :: MVar PendingState -> MVar (Either E2EError ()) -> E2EError -> IO ()
 failAllPending pendingVar readyVar err = do
@@ -273,7 +273,7 @@ withEnvironment opts use = do
                   let suffix = if BS.null (trimAscii tailBytes)
                         then ""
                         else ": " ++ B8.unpack (trimAscii tailBytes)
-                  failAllPending pendingVar readyVar (Infrastructure ("caseyard-unkernel host exited unexpectedly" ++ suffix))
+                  failAllPending pendingVar readyVar (Infrastructure ("caseyard-unkernel-driver host exited unexpectedly" ++ suffix))
                 Right rawLine -> do
                   let line = trimAscii rawLine
                   if BS.null line
@@ -342,7 +342,7 @@ withEnvironment opts use = do
       _ -> do
         void (try (terminateProcess ph) :: IO (Either SomeException ()))
         void (try (waitForProcess ph) :: IO (Either SomeException ExitCode))
-        throwIO (Infrastructure "failed to open caseyard-unkernel serve pipes")
+        throwIO (Infrastructure "failed to open caseyard-unkernel-driver serve pipes")
 
 writeFile :: Environment -> FilePath -> BS.ByteString -> IO ()
 writeFile = writeFileMode 0o644
@@ -431,13 +431,15 @@ installDriver environment@(Environment _ _ _ installed) bytes = do
   when (BS.null bytes) (throwIO (InvalidInput "driver binary must not be empty"))
   alreadyInstalled <- atomicModifyIORef' installed (\previous -> (True, previous))
   when alreadyInstalled (throwIO (InvalidInput "driver installation has already been attempted in this environment"))
-  created <- run environment (Command ["mktemp", "-d", "/tmp/caseyard-driver-XXXXXXXXXXXX"] Nothing [])
+  created <- run environment (Command ["mktemp", "-d", "/tmp/caseyard-guest-driver-XXXXXXXXXXXX"] Nothing [])
   unless (exitCode created == 0 && BS.null (stderr created))
     (throwIO (Infrastructure ("driver directory creation failed: " ++ show created)))
   text <- either (throwIO . Infrastructure . show) (pure . T.unpack) (TE.decodeUtf8' (stdout created))
+  let prefix = "/tmp/caseyard-guest-driver-"
   directory <- case lines text of
-    [path] | "/tmp/caseyard-driver-" `isPrefixOf` path,
-      not (null (drop 21 path)), all (`elem` (['a'..'z'] ++ ['A'..'Z'] ++ ['0'..'9'])) (drop 21 path) -> pure path
+    [path] | prefix `isPrefixOf` path,
+      let suffix = drop (length prefix) path,
+      not (null suffix), all (`elem` (['a'..'z'] ++ ['A'..'Z'] ++ ['0'..'9'])) suffix -> pure path
     _ -> throwIO (Infrastructure "invalid private driver directory")
   let executable = directory ++ "/driver"
   writeFileMode 0o755 environment executable bytes

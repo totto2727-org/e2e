@@ -63,7 +63,7 @@ impl Environment {
             .run(Command::new([
                 "mktemp",
                 "-d",
-                "/tmp/caseyard-driver-XXXXXXXXXX",
+                "/tmp/caseyard-guest-driver-XXXXXXXXXX",
             ]))
             .await?;
         if result.exit_code != 0 || !result.stderr.is_empty() {
@@ -76,7 +76,7 @@ impl Environment {
             .ok()
             .and_then(|value| value.strip_suffix('\n'))
             .filter(|value| {
-                value.starts_with("/tmp/caseyard-driver-")
+                value.starts_with("/tmp/caseyard-guest-driver-")
                     && !value[5..].contains('/')
                     && !value.contains(['\n', '\r', '\0'])
             })

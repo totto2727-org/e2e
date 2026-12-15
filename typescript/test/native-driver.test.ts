@@ -14,7 +14,7 @@ describe('static driver installation', () => {
     await scoped(async (env) => {
       const first = installDriver(env, Buffer.from('first'))
       await expect(installDriver(env, Buffer.from('second'))).rejects.toThrow('already installed')
-      staging.resolve({ ...empty, stdout: '/tmp/caseyard-driver-test\n' })
+      staging.resolve({ ...empty, stdout: '/tmp/caseyard-guest-driver-test\n' })
       await first
     })
     const tarCalls = backend.container.exec.mock.calls.filter(([args]) => args[0] === 'tar')
@@ -27,7 +27,7 @@ describe('static driver installation', () => {
       '-f',
       '-',
       '-C',
-      '/tmp/caseyard-driver-test',
+      '/tmp/caseyard-guest-driver-test',
     ])
   })
 
@@ -67,7 +67,7 @@ describe('static driver staging', () => {
       '-f',
       '-',
       '-C',
-      '/tmp/caseyard-driver-test',
+      '/tmp/caseyard-guest-driver-test',
     ])
     expect(backend.container.exec.mock.calls.some(([args]) => args[0] === 'chmod')).toBe(false)
   })

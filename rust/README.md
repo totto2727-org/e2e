@@ -5,7 +5,7 @@ See the [shared contract](../README.md) for command, file, path, snapshot, and t
 
 ## Setup
 
-Requirements: Rust 1.88 or newer, Nix, and `caseyard-unkernel` on `PATH` (or via `UnkernelOptions.host_binary`).
+Requirements: Rust 1.88 or newer, Nix, and `caseyard-unkernel-driver` on `PATH` (or via `UnkernelOptions.host_binary`).
 
 ```toml
 [dev-dependencies]

@@ -51,7 +51,7 @@ spec = describe "Test.CLI.E2E" $ do
     validateUnkernelOptions (defaultUnkernelOptions { unkernelUser = Just "" }) `shouldThrow` isInvalidInput
     validateUnkernelOptions (defaultUnkernelOptions { unkernelHomeDir = Just "bad\0home" }) `shouldThrow` isInvalidInput
 
-  it "decodes caseyard-unkernel prepare JSON from the last non-empty stdout line" $ do
+  it "decodes caseyard-unkernel-driver prepare JSON from the last non-empty stdout line" $ do
     let raw = "warning: noisy line\n{\"erofsHash\":\"eh1\",\"snapshotHash\":\"sh1\",\"erofsPath\":\"/tmp/e.erofs\",\"snapshotPath\":\"/tmp/s.ukram\",\"erofsCacheHit\":true,\"snapshotCacheHit\":false}\n"
     decodePreparedUnkernelImage raw `shouldBe` Right PreparedUnkernelImage
       { preparedErofsHash = "eh1"
@@ -67,7 +67,7 @@ spec = describe "Test.CLI.E2E" $ do
         startReply = b64 "{\"ok\":true,\"value\":{\"path\":\"/tmp/caseyard-pty-test/sock\"}}"
         obsReply = b64 "{\"ok\":true,\"value\":{\"stdout\":[111,107],\"terminal\":[114],\"unreadInput\":[],\"status\":{\"kind\":\"exited\",\"code\":0},\"termiosRestored\":true,\"initialTermios\":[1,2],\"currentTermios\":[1,2]}}"
         closeReply = b64 "{\"ok\":true,\"value\":null}"
-        mktempReply = b64 "/tmp/caseyard-driver-AbCdEf123456\n"
+        mktempReply = b64 "/tmp/caseyard-guest-driver-AbCdEf123456\n"
         symlinkReply = b64 "../target\n"
         badTarReply = b64 "not-a-tar-archive"
         mockHost = unlines
@@ -89,7 +89,7 @@ spec = describe "Test.CLI.E2E" $ do
           , "    *'\"-L\",\"/probe-err\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":2,\\\"stdoutBase64\\\":\\\"\\\",\\\"stderrBase64\\\":\\\"\\\"}\" ;;"
           , "    *'\"-d\",\"/missing-parent\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":1,\\\"stdoutBase64\\\":\\\"\\\",\\\"stderrBase64\\\":\\\"\\\"}\" ;;"
           , "    *'\"-d\",\"/probe-parent\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":2,\\\"stdoutBase64\\\":\\\"\\\",\\\"stderrBase64\\\":\\\"\\\"}\" ;;"
-          , "    *'\"-d\",\"/tmp/caseyard-driver-'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":0,\\\"stdoutBase64\\\":\\\"\\\",\\\"stderrBase64\\\":\\\"\\\"}\" ;;"
+          , "    *'\"-d\",\"/tmp/caseyard-guest-driver-'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":0,\\\"stdoutBase64\\\":\\\"\\\",\\\"stderrBase64\\\":\\\"\\\"}\" ;;"
           , "    *'\"test\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":1,\\\"stdoutBase64\\\":\\\"\\\",\\\"stderrBase64\\\":\\\"\\\"}\" ;;"
           , "    *'\"readlink\",\"--\",\"/link\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":0,\\\"stdoutBase64\\\":\\\"" ++ symlinkReply ++ "\\\",\\\"stderrBase64\\\":\\\"\\\"}\" ;;"
           , "    *'\"readlink\"'*) echo \"{\\\"id\\\":$id,\\\"ok\\\":true,\\\"exitCode\\\":1,\\\"stdoutBase64\\\":\\\"\\\",\\\"stderrBase64\\\":\\\"\\\"}\" ;;"

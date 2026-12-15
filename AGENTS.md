@@ -5,17 +5,17 @@ For installation, public API behavior, and consumer requirements, use the [root 
 
 ## Repository structure
 
-| Path                                             | Maintained content                                                         |
-| ------------------------------------------------ | -------------------------------------------------------------------------- |
-| `go/cli/`                                        | Go library and native tests.                                               |
-| `go/cmd/caseyard-driver/`, `go/internal/driver/` | Static Linux helper executable, private transport, and native tests.       |
-| `go/e2e/`                                        | Go `unkernel-rs` acceptance tests, selected with the `e2e` build tag.      |
-| `haskell/src/`, `haskell/test/`, `haskell/e2e/`  | Haskell library, native Hspec specs, and `unkernel-rs` Hspec specs.        |
-| `typescript/src/`, `typescript/test/`            | TypeScript library and native, package, and `unkernel-rs` Vitest projects. |
-| `rust/src/`, `rust/tests/`                       | Rust library and native or ignored `unkernel-rs` tests.                    |
-| `unkernel/src/`, `unkernel/tests/`               | Rust `unkernel-rs` NixOS EROFS + `.ukram` backend and host daemon.         |
-| `docs/specs/unkernel-backend.fsl`                | FSL 5 formal specification of the Nix + `unkernel-rs` backend.             |
-| `.agents/skills/cli-e2e/references/example/`     | Equivalent public-API consumer examples and their sibling documents.       |
+| Path                                                   | Maintained content                                                         |
+| ------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `go/cli/`                                              | Go library and native tests.                                               |
+| `go/cmd/caseyard-guest-driver/`, `go/internal/driver/` | Static Linux guest helper executable, private transport, and native tests. |
+| `go/e2e/`                                              | Go `unkernel-rs` acceptance tests, selected with the `e2e` build tag.      |
+| `haskell/src/`, `haskell/test/`, `haskell/e2e/`        | Haskell library, native Hspec specs, and `unkernel-rs` Hspec specs.        |
+| `typescript/src/`, `typescript/test/`                  | TypeScript library and native, package, and `unkernel-rs` Vitest projects. |
+| `rust/src/`, `rust/tests/`                             | Rust library and native or ignored `unkernel-rs` tests.                    |
+| `unkernel/src/`, `unkernel/tests/`                     | Rust `unkernel-rs` NixOS EROFS + `.ukram` backend and host daemon.         |
+| `docs/specs/unkernel-backend.fsl`                      | FSL 5 formal specification of the Nix + `unkernel-rs` backend.             |
+| `.agents/skills/cli-e2e/references/example/`           | Equivalent public-API consumer examples and their sibling documents.       |
 
 ## Documentation ownership
 
@@ -41,7 +41,7 @@ Cabal owns Haskell library dependencies.
 Nix provides `rustup`.
 `rust/rust-toolchain.toml` owns the Rust toolchain and components.
 The default shell includes Node, pnpm, Vite+, Just, Go, GHC, Cabal, Cargo, linters, and formatters.
-Nix and `caseyard-unkernel` must be available for explicit E2E execution.
+Nix and `caseyard-unkernel-driver` must be available for explicit E2E execution.
 
 ```sh
 nix develop
@@ -108,10 +108,10 @@ vp run e2e
 
 `vp run -r ci` checks and builds all implementations and runs native tests.
 It does not launch `unkernel-rs` VMs or build documentation examples.
-`vp run e2e` builds the static Linux amd64 and arm64 drivers plus `caseyard-unkernel`, then runs the `unkernel/` crate E2E and the four language E2E suites sequentially against the pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) image.
-Use `vp run @totto2727/caseyard-go#build:driver` to build only the drivers.
-Their ignored outputs are `go/target/driver-linux-amd64` and `go/target/driver-linux-arm64`.
-Select the binary for the guest architecture (`amd64` or `arm64`).
+`vp run e2e` builds the static Linux amd64 and aarch64 `caseyard-guest-driver` binaries plus `caseyard-unkernel-driver`, then runs the `unkernel/` crate E2E and the four language E2E suites sequentially against the pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) image.
+Use `vp run @totto2727/caseyard-go#build:guest-driver` to build only the guest drivers.
+Their ignored outputs are `go/target/caseyard-guest-driver-linux-amd64` and `go/target/caseyard-guest-driver-linux-aarch64`.
+Select the binary for the guest architecture (`amd64` or `aarch64`).
 Use `vp run @totto2727/caseyard-go#ci` or the corresponding Haskell, TypeScript, Rust, or `caseyard-unkernel` package name to select one graph.
 
 | Working directory | Native selection                                                                              | E2E selection                                                            |

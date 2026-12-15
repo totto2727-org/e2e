@@ -24,7 +24,7 @@ export default defineConfig({
       ci: { command: '', dependsOn: ['check', 'test'] },
       e2e: {
         command: 'vp test run --project e2e',
-        dependsOn: ['build', '@totto2727/caseyard-go#build:driver', '@totto2727/caseyard-unkernel#build:release'],
+        dependsOn: ['build', '@totto2727/caseyard-go#build:guest-driver', '@totto2727/caseyard-unkernel#build:release'],
       },
       // Generate the shared public declarations before fixers start writing sources.
       fix: { cache: true, command: 'vp check --fix', dependsOn: ['build'] },

@@ -16,7 +16,7 @@ import (
 
 func unkernelHostBinary(t *testing.T) string {
 	t.Helper()
-	bin, err := filepath.Abs(filepath.Join("..", "..", "unkernel", "target", "release", "caseyard-unkernel"))
+	bin, err := filepath.Abs(filepath.Join("..", "..", "unkernel", "target", "release", "caseyard-unkernel-driver"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,11 @@ func TestUnkernelNixOSContract(t *testing.T) {
 		if err != nil || target != "go-bin.dat" {
 			t.Fatalf("readSymlink: target=%q err=%v", target, err)
 		}
-		driverBytes, err := os.ReadFile(filepath.Join("..", "target", "driver-linux-"+runtime.GOARCH))
+		guestArch := runtime.GOARCH
+		if guestArch == "arm64" {
+			guestArch = "aarch64"
+		}
+		driverBytes, err := os.ReadFile(filepath.Join("..", "target", "caseyard-guest-driver-linux-"+guestArch))
 		if err != nil {
 			t.Fatalf("read driver: %v", err)
 		}

@@ -22,7 +22,7 @@ Verify that the local CLI image prints the exact caller-visible greeting success
 
 ### Preconditions and fixtures
 
-- Nix and `caseyard-unkernel` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
+- Nix and `caseyard-unkernel-driver` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
 - The consumer test suite depends on the `caseyard` package and imports `Test.CLI.E2E`.
 - The Hspec `it "prints greeting"` body calls `withEnvironment defaultUnkernelOptions`, cloning a fresh guest VM from the cached `.ukram` snapshot only when that example executes.
 
@@ -69,7 +69,7 @@ Verify that a nonzero application result is observable and can be asserted as th
 
 ### Preconditions and fixtures
 
-- Nix and `caseyard-unkernel` are available, providing `false` in the default `nixos-kw-init-slim` guest image.
+- Nix and `caseyard-unkernel-driver` are available, providing `false` in the default `nixos-kw-init-slim` guest image.
 - The standard Hspec `it "returns expected failure"` calls `withEnvironment defaultUnkernelOptions` to clone its own fresh guest VM, isolated from the greeting test.
 
 ### Execution flow

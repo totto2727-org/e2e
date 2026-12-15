@@ -7,7 +7,7 @@ use std::time::Duration;
 
 fn unkernel_options() -> UnkernelOptions {
     let host_binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../unkernel/target/release/caseyard-unkernel");
+        .join("../unkernel/target/release/caseyard-unkernel-driver");
     UnkernelOptions {
         host_binary,
         ..UnkernelOptions::default()
@@ -16,16 +16,16 @@ fn unkernel_options() -> UnkernelOptions {
 
 fn driver_bytes() -> Vec<u8> {
     let arch = match std::env::consts::ARCH {
-        "aarch64" => "arm64",
+        "aarch64" => "aarch64",
         _ => "amd64",
     };
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../go/target/driver-linux-{arch}"));
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../go/target/caseyard-guest-driver-linux-{arch}"));
     std::fs::read(&path).unwrap_or_else(|err| panic!("read driver {}: {err}", path.display()))
 }
 
 #[tokio::test]
-#[ignore = "requires Nix and built caseyard-unkernel binary"]
+#[ignore = "requires Nix and built caseyard-unkernel-driver binary"]
 async fn unkernel_user_based_commands_files_and_isolation() {
     let opts = unkernel_options();
     let driver = driver_bytes();

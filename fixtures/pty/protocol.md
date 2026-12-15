@@ -1,6 +1,6 @@
 # Internal terminal driver protocol
 
-The implementation is the static Linux executable built from `go/cmd/caseyard-driver` and `go/internal/driver`.
+The implementation is the static Linux executable built from `go/cmd/caseyard-guest-driver` and `go/internal/driver`.
 The caller supplies the matching amd64 or arm64 binary as bytes once per environment.
 The SDK installs it in an unpredictable private directory using the existing file transfer and command operations.
 Generated binaries are not committed or embedded into the language packages.

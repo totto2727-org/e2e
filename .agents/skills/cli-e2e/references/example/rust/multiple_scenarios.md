@@ -22,7 +22,7 @@ Verify exact greeting bytes and successful application completion.
 
 ### Preconditions and fixtures
 
-- Nix and `caseyard-unkernel` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
+- Nix and `caseyard-unkernel-driver` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
 - The native `prints_greeting_scenario` test invokes `with_environment(&UnkernelOptions::default(), ...)` with a freshly cloned guest VM.
 - The consumer crate depends on the published `caseyard` package from crates.io, without a checkout path.
 - Place the source in the consumer's `tests/` directory so Cargo discovers it without a `[[test]]` declaration.

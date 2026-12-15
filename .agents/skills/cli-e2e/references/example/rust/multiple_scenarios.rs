@@ -1,7 +1,7 @@
 use caseyard::{Command, CommandResult, Error, ScopeError, UnkernelOptions, with_environment};
 
 #[tokio::test]
-#[ignore = "requires Nix and caseyard-unkernel"]
+#[ignore = "requires Nix and caseyard-unkernel-driver"]
 async fn prints_greeting_scenario() -> Result<(), ScopeError<Error>> {
     with_environment(&UnkernelOptions::default(), |environment| async move {
         let actual = environment
@@ -21,7 +21,7 @@ async fn prints_greeting_scenario() -> Result<(), ScopeError<Error>> {
 }
 
 #[tokio::test]
-#[ignore = "requires Nix and caseyard-unkernel"]
+#[ignore = "requires Nix and caseyard-unkernel-driver"]
 async fn returns_expected_failure_scenario() -> Result<(), ScopeError<Error>> {
     with_environment(&UnkernelOptions::default(), |environment| async move {
         let actual = environment.run(Command::new(["false"])).await?;

@@ -19,7 +19,7 @@ export default defineConfig({
       e2e: {
         cache,
         command: 'just e2e',
-        dependsOn: ['@totto2727/caseyard-go#build:driver', '@totto2727/caseyard-unkernel#build:release'],
+        dependsOn: ['@totto2727/caseyard-go#build:guest-driver', '@totto2727/caseyard-unkernel#build:release'],
       },
       test: {
         cache,

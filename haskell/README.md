@@ -5,7 +5,7 @@ See the [shared contract](../README.md) for command, file, path, snapshot, and t
 
 ## Setup
 
-Requirements: GHC 9.10 / Cabal 3.0+, Nix, and `caseyard-unkernel` on `PATH` (or via `CASEYARD_UNKERNEL_BIN` / `unkernelHostBinary`).
+Requirements: GHC 9.10 / Cabal 3.0+, Nix, and `caseyard-unkernel-driver` on `PATH` (or via `CASEYARD_UNKERNEL_DRIVER_BIN` / `unkernelHostBinary`).
 
 ## Use the library
 

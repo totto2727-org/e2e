@@ -20,10 +20,8 @@ From the Caseyard checkout, build both Linux architectures:
 
 ```sh
 cd go
-for arch in amd64 arm64
-do
-  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "target/driver-linux-$arch" ./cmd/caseyard-driver
-done
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "target/caseyard-guest-driver-linux-amd64" ./cmd/caseyard-guest-driver
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o "target/caseyard-guest-driver-linux-aarch64" ./cmd/caseyard-guest-driver
 ```
 
 > [!IMPORTANT]

@@ -197,7 +197,7 @@ describe('terminal process I/O', () => {
     })
     expect(backend.container.exec).toHaveBeenCalledWith(
       [
-        '/tmp/caseyard-driver-test/driver',
+        '/tmp/caseyard-guest-driver-test/driver',
         'start',
         // oxlint-disable-next-line unicorn/no-null -- The start request uses JSON null for terminal input and a byte array for piped input.
         JSON.stringify({ argv: ['tool', ''], columns: 120, input: null, rows: 40, timeout: 50 }),
@@ -206,7 +206,7 @@ describe('terminal process I/O', () => {
     )
     expect(backend.container.exec).toHaveBeenLastCalledWith(
       [
-        '/tmp/caseyard-driver-test/driver',
+        '/tmp/caseyard-guest-driver-test/driver',
         'request',
         JSON.stringify({ operation: 'close', path: '/tmp/caseyard-pty-test/socket' }),
       ],

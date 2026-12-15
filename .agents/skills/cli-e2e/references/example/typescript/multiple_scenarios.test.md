@@ -22,7 +22,7 @@ Verify successful execution with an exact greeting, including its final newline.
 
 ### Preconditions and fixtures
 
-- Nix and `caseyard-unkernel` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
+- Nix and `caseyard-unkernel-driver` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
 - An ordinary Vitest `test.concurrent('prints greeting', ...)` calls public `withEnvironment` from `@totto2727/caseyard` inside its callback, forwarding `{ signal }` and receiving its own freshly cloned guest VM.
 - The published `@totto2727/caseyard` dependency supplies its public JavaScript and declaration exports through npm, without checkout paths or aliases.
 

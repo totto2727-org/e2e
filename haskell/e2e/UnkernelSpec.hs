@@ -13,14 +13,14 @@ import Test.CLI.E2E
 
 resolveOptions :: IO UnkernelOptions
 resolveOptions = do
-  mBin <- lookupEnv "CASEYARD_UNKERNEL_BIN"
-  let bin = maybe "../unkernel/target/release/caseyard-unkernel" id mBin
+  mBin <- lookupEnv "CASEYARD_UNKERNEL_DRIVER_BIN"
+  let bin = maybe "../unkernel/target/release/caseyard-unkernel-driver" id mBin
   pure defaultUnkernelOptions { unkernelHostBinary = Just bin }
 
 driverPath :: FilePath
 driverPath =
-  let goArch = if arch == "aarch64" then "arm64" else "amd64"
-   in "../go/target/driver-linux-" ++ goArch
+  let guestArch = if arch == "aarch64" then "aarch64" else "amd64"
+   in "../go/target/caseyard-guest-driver-linux-" ++ guestArch
 
 spec :: Spec
 spec = describe "Unkernel NixOS backend (nixos-kw-init-slim)" $ do
