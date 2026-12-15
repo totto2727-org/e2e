@@ -95,11 +95,11 @@ func (o UnkernelOptions) normalize() (UnkernelOptions, error) {
 	if selected == 0 {
 		out.FlakeRef = DefaultUnkernelFlakeRef
 	}
-	if out.MemoryMiB < 48 || out.MemoryMiB > 2048 {
-		return UnkernelOptions{}, fmt.Errorf("MemoryMiB must be in 48..2048, got %d", out.MemoryMiB)
+	if out.MemoryMiB < 0 {
+		return UnkernelOptions{}, fmt.Errorf("MemoryMiB must be non-negative, got %d", out.MemoryMiB)
 	}
-	if out.CPUs < 1 || out.CPUs > 16 {
-		return UnkernelOptions{}, fmt.Errorf("CPUs must be in 1..16, got %d", out.CPUs)
+	if out.CPUs < 0 {
+		return UnkernelOptions{}, fmt.Errorf("CPUs must be non-negative, got %d", out.CPUs)
 	}
 	for _, s := range []string{
 		out.FlakeRef, out.FlakeDir, out.FlakeAttr, out.DistroFile,

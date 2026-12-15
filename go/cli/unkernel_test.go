@@ -27,8 +27,8 @@ func TestUnkernelOptionsNormalize(t *testing.T) {
 	cases := []UnkernelOptions{
 		{FlakeRef: "github:a/b", FlakeDir: "/tmp/a"},
 		{FlakeDir: "/tmp/a", DistroFile: "/tmp/a.erofs"},
-		{MemoryMiB: 16},
-		{CPUs: 32},
+		{MemoryMiB: -1},
+		{CPUs: -1},
 		{User: "bad\x00user"},
 	}
 	for _, bad := range cases {

@@ -55,11 +55,11 @@ struct CommonArgs {
     #[arg(long)]
     unkernel_cache_dir: Option<PathBuf>,
 
-    /// Guest RAM in MiB (48..=2048)
+    /// Guest RAM in MiB
     #[arg(long, default_value_t = 128)]
     mem: u32,
 
-    /// Guest virtual CPUs (1..=16)
+    /// Guest virtual CPUs
     #[arg(long, default_value_t = 1)]
     cpus: u32,
 

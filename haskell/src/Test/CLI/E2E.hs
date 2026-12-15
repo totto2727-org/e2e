@@ -118,10 +118,10 @@ validateUnkernelOptions opts = do
     , ("unkernelHomeDir", unkernelHomeDir opts)
     ]
   case unkernelMemoryMiB opts of
-    Just m | m < 48 || m > 2048 -> throwIO (InvalidInput "unkernelMemoryMiB must be in 48..2048")
+    Just m | m < 0 -> throwIO (InvalidInput "unkernelMemoryMiB must be non-negative")
     _ -> pure ()
   case unkernelVcpus opts of
-    Just v | v < 1 || v > 16 -> throwIO (InvalidInput "unkernelVcpus must be in 1..16")
+    Just v | v < 0 -> throwIO (InvalidInput "unkernelVcpus must be non-negative")
     _ -> pure ()
   where
     validateOptString (_, Nothing) = pure ()

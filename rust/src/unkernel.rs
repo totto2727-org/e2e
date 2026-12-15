@@ -81,14 +81,6 @@ impl UnkernelOptions {
                 "specify at most one of flake_ref, flake_dir, or distro_file".into(),
             ));
         }
-        if !(48..=2048).contains(&self.memory_mib) {
-            return Err(Error::InvalidInput(
-                "memory_mib must be in 48..=2048".into(),
-            ));
-        }
-        if !(1..=16).contains(&self.cpus) {
-            return Err(Error::InvalidInput("cpus must be in 1..=16".into()));
-        }
         path_valid(&self.flake_attr)?;
         path_valid(&self.user)?;
         path_valid(&self.home_dir)?;
@@ -832,7 +824,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn options_validation_rejects_conflicting_sources_and_bad_bounds() {
+    fn options_validation_rejects_conflicting_sources_and_nul() {
         assert!(UnkernelOptions::default().validate().is_ok());
 
         let conflict = UnkernelOptions {
@@ -841,18 +833,6 @@ mod tests {
             ..UnkernelOptions::default()
         };
         assert!(conflict.validate().is_err());
-
-        let bad_mem = UnkernelOptions {
-            memory_mib: 16,
-            ..UnkernelOptions::default()
-        };
-        assert!(bad_mem.validate().is_err());
-
-        let bad_cpus = UnkernelOptions {
-            cpus: 0,
-            ..UnkernelOptions::default()
-        };
-        assert!(bad_cpus.validate().is_err());
 
         let nul_user = UnkernelOptions {
             user: "u\0ser".into(),

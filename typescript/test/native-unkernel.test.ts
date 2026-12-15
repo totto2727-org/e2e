@@ -32,9 +32,9 @@ describe('unkernel option validation and cancellation', () => {
     expect(action).not.toHaveBeenCalled()
   })
 
-  test('rejects invalid memoryMiB, cpus, and NUL strings before starting a host', async () => {
-    await expect(prepareImage({ flakeDir: mockFlakeDir, memoryMiB: 16 })).rejects.toBeInstanceOf(TypeError)
-    await expect(prepareImage({ cpus: 0, flakeDir: mockFlakeDir })).rejects.toBeInstanceOf(TypeError)
+  test('rejects negative integers and NUL/empty strings before starting a host', async () => {
+    await expect(prepareImage({ flakeDir: mockFlakeDir, memoryMiB: -1 })).rejects.toBeInstanceOf(TypeError)
+    await expect(prepareImage({ cpus: -1, flakeDir: mockFlakeDir })).rejects.toBeInstanceOf(TypeError)
     await expect(prepareImage({ flakeDir: mockFlakeDir, user: 'bad\0user' })).rejects.toBeInstanceOf(TypeError)
     await expect(prepareImage({ flakeAttr: '', flakeDir: mockFlakeDir })).rejects.toBeInstanceOf(TypeError)
   })

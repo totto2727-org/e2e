@@ -44,10 +44,8 @@ spec = describe "Test.CLI.E2E" $ do
           , unkernelFlakeRef = Just "github:org/repo"
           }
     validateUnkernelOptions conflicting `shouldThrow` isInvalidInput
-    validateUnkernelOptions (defaultUnkernelOptions { unkernelMemoryMiB = Just 16 }) `shouldThrow` isInvalidInput
-    validateUnkernelOptions (defaultUnkernelOptions { unkernelMemoryMiB = Just 4096 }) `shouldThrow` isInvalidInput
-    validateUnkernelOptions (defaultUnkernelOptions { unkernelVcpus = Just 0 }) `shouldThrow` isInvalidInput
-    validateUnkernelOptions (defaultUnkernelOptions { unkernelVcpus = Just 32 }) `shouldThrow` isInvalidInput
+    validateUnkernelOptions (defaultUnkernelOptions { unkernelMemoryMiB = Just (-1) }) `shouldThrow` isInvalidInput
+    validateUnkernelOptions (defaultUnkernelOptions { unkernelVcpus = Just (-1) }) `shouldThrow` isInvalidInput
     validateUnkernelOptions (defaultUnkernelOptions { unkernelFlakeAttr = Just "" }) `shouldThrow` isInvalidInput
     validateUnkernelOptions (defaultUnkernelOptions { unkernelCacheDir = Just "bad\0path" }) `shouldThrow` isInvalidInput
     validateUnkernelOptions (defaultUnkernelOptions { unkernelUser = Just "" }) `shouldThrow` isInvalidInput

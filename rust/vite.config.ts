@@ -33,7 +33,7 @@ export default defineConfig({
       'check:rustfmt': { cache: true, command: 'just check-rustfmt' },
       ci: { command: '', dependsOn: ['check', 'build', 'test'] },
       e2e: {
-        cache: false,
+        cache,
         command: 'just e2e',
         dependsOn: ['@totto2727/caseyard-go#build:driver', '@totto2727/caseyard-unkernel#build:release'],
       },

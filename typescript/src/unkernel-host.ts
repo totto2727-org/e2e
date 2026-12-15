@@ -18,12 +18,7 @@ const defaultFlakeRef = 'github:totto2727-org/unkernel-nixos/a42037596628c8487d4
 const defaultFlakeAttr = 'nixos-kw-init-slim'
 const defaultHostBinary = 'caseyard-unkernel'
 const defaultPoolSize = 0
-const minMemoryMiB = 48
-const maxMemoryMiB = 2048
-const minCpus = 1
-const maxCpus = 16
-const minPoolSize = 0
-const maxPoolSize = 64
+const minNonNegativeInt = 0
 const initialRequestId = 1
 const requestIdStep = 1
 const lastLineIndex = -1
@@ -94,10 +89,10 @@ const optionalStringOption = (value: string | undefined, name: string): string |
 const optionalPathOption = (value: string | undefined, name: string): string | undefined =>
   Predicate.isNotNullish(value) ? nodePath.resolve(validateStringOption(value, name)) : undefined
 
-const validateIntRange = (value: number, bounds: { max: number; min: number; name: string }): number => {
-  if (!Number.isInteger(value) || value < bounds.min || value > bounds.max) {
-    // oxlint-disable-next-line rules/require-tagged-error -- Public option validation rejects out-of-range integers with TypeError.
-    throw new TypeError(`${bounds.name} must be an integer between ${String(bounds.min)} and ${String(bounds.max)}`)
+const validateNonNegativeInt = (value: number, name: string): number => {
+  if (!Number.isInteger(value) || value < minNonNegativeInt) {
+    // oxlint-disable-next-line rules/require-tagged-error -- Public option validation rejects negative/non-integer numbers before CLI serialization with TypeError.
+    throw new TypeError(`${name} must be a non-negative integer`)
   }
   return value
 }
@@ -123,24 +118,16 @@ export const normalizeHostOptions = (options?: UnkernelHostOptions): NormalizedH
   const { distroFile, flakeDir, flakeRef } = resolveImageSource(options)
   return {
     cacheDir: optionalPathOption(options?.cacheDir, 'cacheDir'),
-    cpus: validateIntRange(options?.cpus ?? defaultCpus, { max: maxCpus, min: minCpus, name: 'cpus' }),
+    cpus: validateNonNegativeInt(options?.cpus ?? defaultCpus, 'cpus'),
     distroFile,
     flakeAttr: optionalStringOption(options?.flakeAttr, 'flakeAttr') ?? defaultFlakeAttr,
     flakeDir,
     flakeRef,
     homeDir: optionalStringOption(options?.homeDir, 'homeDir') ?? defaultHomeDir,
     hostBinary: optionalStringOption(options?.hostBinary, 'hostBinary') ?? defaultHostBinary,
-    memoryMiB: validateIntRange(options?.memoryMiB ?? defaultMemoryMiB, {
-      max: maxMemoryMiB,
-      min: minMemoryMiB,
-      name: 'memoryMiB',
-    }),
+    memoryMiB: validateNonNegativeInt(options?.memoryMiB ?? defaultMemoryMiB, 'memoryMiB'),
     offline: options?.offline ?? false,
-    poolSize: validateIntRange(options?.poolSize ?? defaultPoolSize, {
-      max: maxPoolSize,
-      min: minPoolSize,
-      name: 'poolSize',
-    }),
+    poolSize: validateNonNegativeInt(options?.poolSize ?? defaultPoolSize, 'poolSize'),
     unkernelCacheDir: optionalPathOption(options?.unkernelCacheDir, 'unkernelCacheDir'),
     user: optionalStringOption(options?.user, 'user') ?? defaultUser,
   }

@@ -105,20 +105,8 @@ impl PrepareOptions {
     /// Validate options before accessing the filesystem or launching processes.
     ///
     /// # Errors
-    /// Returns [`Error::InvalidInput`] if any parameter is empty, contains NUL, or is out of range.
+    /// Returns [`Error::InvalidInput`] if any required string parameter is empty or contains NUL.
     pub fn validate(&self) -> Result<(), Error> {
-        if !(48..=2048).contains(&self.memory_mib) {
-            return Err(Error::InvalidInput(format!(
-                "memory_mib must be in 48..=2048, got {}",
-                self.memory_mib
-            )));
-        }
-        if !(1..=16).contains(&self.cpus) {
-            return Err(Error::InvalidInput(format!(
-                "cpus must be in 1..=16, got {}",
-                self.cpus
-            )));
-        }
         validate_nonempty_str(&self.default_user, "default_user")?;
         validate_nonempty_str(&self.default_home, "default_home")?;
         match &self.source {

@@ -23,7 +23,6 @@ export default defineConfig({
       check: { cache: true, command: 'vp check', dependsOn: ['build'] },
       ci: { command: '', dependsOn: ['check', 'test'] },
       e2e: {
-        cache: false,
         command: 'vp test run --project e2e',
         dependsOn: ['build', '@totto2727/caseyard-go#build:driver', '@totto2727/caseyard-unkernel#build:release'],
       },

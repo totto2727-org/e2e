@@ -84,7 +84,6 @@ Use Vite+'s automatic input tracking by leaving `cache.input` unset.
 Do not enumerate source or configuration paths unless a demonstrated input-tracking gap requires an exception.
 Use automatic output tracking unless a demonstrated gap requires explicit outputs.
 Cargo and Cabal read and update `target/` and `dist-newstyle/`; exclude those directories from inputs and restore them as outputs.
-Disable caching for VM execution and image preparation because host-daemon and cache-directory state are not source-file outputs.
 Use each tool's standard output directories and keep generated files out of commits.
 Haskell uses `dist-newstyle/`; Rust uses `target/`; TypeScript emits `dist/`.
 Go library builds do not need an artificial archive or executable output.

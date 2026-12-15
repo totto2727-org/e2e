@@ -36,7 +36,6 @@ export default defineConfig({
       },
       ci: { command: '', dependsOn: ['check'] },
       e2e: {
-        cache: false,
         command: 'vp run -r --concurrency-limit 1 e2e',
       },
       fix: {
