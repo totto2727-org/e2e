@@ -75,9 +75,9 @@ Callers may make bounded negative observations using their normal test framework
 ## Scope cleanup
 
 Each language must close a successfully acquired terminal when the session scope exits, including callback failure.
-On whole environment cancellation, container teardown is the final boundary if the ordinary command API can no longer make a close request.
+On whole environment cancellation, guest VM teardown is the final boundary if the ordinary command API can no longer make a close request.
 Do not promise cancellation guarantees stronger than the environment backend supports.
 The server watchdog always kills the owned process group even when the client disappears.
-When the image's PID 1 does not reap adopted processes, an exited session server can remain as a zombie until container teardown.
+When the image's PID 1 does not reap adopted processes, an exited session server can remain as a zombie until guest VM teardown.
 Scoped cleanup stops the application and server, but does not promise that an arbitrary image reaps every orphan process.
-A public terminal handle must not let consumers issue arbitrary driver JSON or inspect a Docker client.
+A public terminal handle must not let consumers issue arbitrary driver JSON or inspect a host daemon handle.

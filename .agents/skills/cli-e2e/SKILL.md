@@ -73,7 +73,7 @@ Use tables for compact command, argument, and result mappings, and numbered list
 
 Review each document against its source for complete scenario coverage, correct order, exact invocations, and asserted results.
 Confirm that the source link resolves and no template placeholders remain.
-Document review does not establish successful Docker execution.
+Document review does not establish successful `unkernel-rs` VM execution.
 When execution is needed, integrate the example source into an existing consumer test project and use its normal dependencies and verification commands.
 Report unavailable package releases as a verification prerequisite rather than adding checkout-relative dependency overrides.
 Keep examples limited to source/document pairs, without permanent execution scaffolding or extra CI dependencies.

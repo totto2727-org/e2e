@@ -64,9 +64,13 @@ data UnkernelOptions = UnkernelOptions
   , unkernelFlakeAttr :: Maybe String
   , unkernelDistroFile :: Maybe FilePath
   , unkernelCacheDir :: Maybe FilePath
+  , unkernelKernelCacheDir :: Maybe FilePath
   , unkernelHostBinary :: Maybe FilePath
   , unkernelMemoryMiB :: Maybe Int
   , unkernelVcpus :: Maybe Int
+  , unkernelUser :: Maybe String
+  , unkernelHomeDir :: Maybe FilePath
+  , unkernelOffline :: Bool
   } deriving (Eq, Show)
 
 defaultUnkernelOptions :: UnkernelOptions
@@ -76,9 +80,13 @@ defaultUnkernelOptions = UnkernelOptions
   , unkernelFlakeAttr = Nothing
   , unkernelDistroFile = Nothing
   , unkernelCacheDir = Nothing
+  , unkernelKernelCacheDir = Nothing
   , unkernelHostBinary = Nothing
   , unkernelMemoryMiB = Nothing
   , unkernelVcpus = Nothing
+  , unkernelUser = Nothing
+  , unkernelHomeDir = Nothing
+  , unkernelOffline = False
   }
 
 data PreparedUnkernelImage = PreparedUnkernelImage
@@ -104,7 +112,10 @@ validateUnkernelOptions opts = do
     , ("unkernelFlakeAttr", unkernelFlakeAttr opts)
     , ("unkernelDistroFile", unkernelDistroFile opts)
     , ("unkernelCacheDir", unkernelCacheDir opts)
+    , ("unkernelKernelCacheDir", unkernelKernelCacheDir opts)
     , ("unkernelHostBinary", unkernelHostBinary opts)
+    , ("unkernelUser", unkernelUser opts)
+    , ("unkernelHomeDir", unkernelHomeDir opts)
     ]
   case unkernelMemoryMiB opts of
     Just m | m < 48 || m > 2048 -> throwIO (InvalidInput "unkernelMemoryMiB must be in 48..2048")
@@ -134,8 +145,12 @@ buildSubcommandArgs subcommand opts =
   [subcommand]
     ++ sourceArgs
     ++ optFlag "--cache-dir" (unkernelCacheDir opts)
+    ++ optFlag "--unkernel-cache-dir" (unkernelKernelCacheDir opts)
     ++ maybe [] (\m -> ["--mem", show m]) (unkernelMemoryMiB opts)
     ++ maybe [] (\v -> ["--cpus", show v]) (unkernelVcpus opts)
+    ++ optFlag "--user" (unkernelUser opts)
+    ++ optFlag "--home" (unkernelHomeDir opts)
+    ++ ["--offline" | unkernelOffline opts]
   where
     attr = maybe defaultFlakeAttr id (unkernelFlakeAttr opts)
     sourceArgs = case (unkernelDistroFile opts, unkernelFlakeDir opts, unkernelFlakeRef opts) of

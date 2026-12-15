@@ -43,12 +43,11 @@ Keep application workflows and assertions in your tests.
 
 | Caseyard provides                                  | Caller or test framework provides                           |
 | -------------------------------------------------- | ----------------------------------------------------------- |
-| A fresh container from a local image               | Image builds, test discovery, scheduling, and reporting     |
+| A fresh guest VM cloned from a cached `.ukram`     | Test discovery, scheduling, and reporting                   |
 | Argv execution and observable output or file state | An explicit shell when shell syntax is needed               |
 | Scoped resources and cleanup attempts              | Application readiness checks and application-specific state |
 
-Caseyard does not mount the host workspace or remove the caller's image.
-Backend image-pull behavior is defined in each language guide.
+Caseyard does not mount the host workspace or mutate the cached EROFS/snapshot artifacts.
 
 ## Shared values
 
@@ -58,7 +57,7 @@ Backend image-pull behavior is defined in each language guide.
 | Command                               | Nonempty argv and executable, with optional working directory and environment entries. No implicit shell. |
 | Arguments, directory, and environment | Preserve argument boundaries, empty argument values, and environment values. Reject NUL before execution. |
 | Result                                | Exit code and separate stdout/stderr. Order is preserved within each stream, not between streams.         |
-| Environment                           | Command and file operations for one case container.                                                       |
+| Environment                           | Command and file operations for one cloned guest VM.                                                      |
 
 File APIs preserve exact bytes.
 Language guides define command-output decoding and partial-output limits.
@@ -71,14 +70,14 @@ Whole-scope cancellation can propagate a framework exception instead of returnin
 The names below identify behavior.
 Language-specific spellings are in the language guides.
 
-| Operation          | Contract                                                                                                        |
-| ------------------ | --------------------------------------------------------------------------------------------------------------- |
-| With environment   | Resolve a local image, start a fresh container, and attempt cleanup at scope exit.                              |
-| Run command        | Return the exit code and separate output streams.                                                               |
-| Write file         | Copy exact bytes with mode `0644`. The parent directory must exist.                                             |
-| Read file          | Return exact file bytes.                                                                                        |
-| Path kind          | Return missing, physical file, physical directory, symbolic link, or other. Inspect links before their targets. |
-| Read symbolic link | Return the literal target without resolution or normalization. A dangling target is valid.                      |
+| Operation          | Contract                                                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| With environment   | Prepare or reuse the cached NixOS EROFS + `.ukram` snapshot, clone a fresh guest VM, and close it at scope exit. |
+| Run command        | Return the exit code and separate output streams.                                                                |
+| Write file         | Copy exact bytes with mode `0644`. The parent directory must exist.                                              |
+| Read file          | Return exact file bytes.                                                                                         |
+| Path kind          | Return missing, physical file, physical directory, symbolic link, or other. Inspect links before their targets.  |
+| Read symbolic link | Return the literal target without resolution or normalization. A dangling target is valid.                       |
 
 Use the framework's standard equality matcher for command results, file bytes, path kinds, and snapshot values.
 Caseyard returns observations and infrastructure errors, not assertion failures.
@@ -120,35 +119,23 @@ Use sequential session operations and bounded waits, not fixed sleeps for readin
 | Timeouts          | Finite, positive, at most 60 seconds. The default 50-second watchdog does not extend the environment budget.                                                              |
 | Scope exit        | Attempt to stop the process group, reap the child, and remove session resources. Language guides define cancellation and partial-output limits.                           |
 
-Container teardown is the final process boundary after cancellation or transport failure.
-If the image's PID 1 does not reap adopted processes, a stopped session server can remain as a zombie until container teardown.
+Guest VM teardown is the final process boundary after cancellation or transport failure.
 
 ## Lifecycle, deadlines, and cancellation
 
-| Boundary              | Contract                                                                                                                 |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Operation budget      | One minute, starting before local image inspection. Shared by all case operations. Does not bound arbitrary caller code. |
-| Missing image         | Fail before container startup.                                                                                           |
-| Container             | Start a fresh instance from the resolved image with its entrypoint.                                                      |
-| Scheduling            | The test framework owns scheduling. Caseyard adds no suite-wide concurrency limit.                                       |
-| Completion or failure | Attempt container cleanup and preserve the caller's image. Language guides define cleanup timing and error handling.     |
-| Cancellation recovery | Backend-specific. Closing an exec connection does not prove that the remote process stopped.                             |
+| Boundary              | Contract                                                                                                                   |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Operation budget      | One minute, starting before guest open. Shared by all case operations. Does not bound arbitrary caller code.               |
+| Image cache           | Deterministic SHA-256 hash cache for NixOS EROFS and warmed-up `.ukram` snapshots; defaults to pinned `unkernel-nixos`.    |
+| Guest VM              | Clone a fresh instance from the cached `.ukram` snapshot, defaulting to non-root `user` in `/home/user` with `sudo`/`nix`. |
+| Scheduling            | The test framework owns scheduling. Caseyard adds no suite-wide concurrency limit.                                         |
+| Completion or failure | Close the cloned VM under a fresh 30-second cleanup budget and preserve cached artifacts.                                  |
+| Cancellation recovery | Stop awaiting host responses locally and tear down the cloned VM at scope exit.                                            |
 
-Daemon outages and unresolved creation outcomes can prevent cleanup.
-Recovery cannot find a container created only after both the failed request and the cleanup lookup complete.
+## Host daemon (`caseyard-unkernel`)
 
-## Docker connections
-
-The baseline is a local Linux-container Engine over a Unix socket.
-
-| Language   | Connection support                                                                                                               |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Go         | Testcontainers configuration and TLS, with negotiated or explicit API versions. Initial TLS dialing follows the upstream dialer. |
-| Haskell    | Unix sockets and HTTP/TCP with unversioned Engine endpoints. Reject TLS and explicit API-version overrides.                      |
-| TypeScript | Testcontainers Node.js discovery and configuration. See the language guide for endpoint and cancellation limits.                 |
-| Rust       | Testcontainers Rust configuration and API negotiation. See the language guide for endpoint and cleanup limits.                   |
-
-Support in one implementation does not imply support in another.
+All four language libraries communicate with the shared `caseyard-unkernel` NDJSON stdio host daemon (`unkernel/`).
+See [unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl) for the formal specification of cache locking, snapshot cloning, concurrent `exec`, and cancellation.
 
 ## Development
 

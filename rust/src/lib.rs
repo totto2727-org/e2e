@@ -14,7 +14,7 @@
 mod driver;
 mod snapshot;
 mod terminal;
-pub mod unkernel;
+mod unkernel;
 
 pub use snapshot::{FilesystemSnapshot, PathState};
 pub use terminal::{

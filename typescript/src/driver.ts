@@ -60,10 +60,10 @@ const prepareDriverInstallation = (
 }
 
 /**
- * Stage a caller-built Linux driver inside this environment. The container owns its lifetime.
+ * Stage a caller-built Linux driver inside this environment. The guest VM owns its lifetime.
  *
- * @param {Environment} environment Caseyard container that receives the driver.
- * @param {Uint8Array} executable Bytes of the Linux executable for the container architecture.
+ * @param {Environment} environment Caseyard guest environment that receives the driver.
+ * @param {Uint8Array} executable Bytes of the Linux executable for the guest architecture.
  */
 export const installDriver = async (environment: Environment, executable: Uint8Array): Promise<void> => {
   const { bytes, write } = prepareDriverInstallation(environment, executable)

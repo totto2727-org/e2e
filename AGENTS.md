@@ -84,7 +84,7 @@ Use Vite+'s automatic input tracking by leaving `cache.input` unset.
 Do not enumerate source or configuration paths unless a demonstrated input-tracking gap requires an exception.
 Use automatic output tracking unless a demonstrated gap requires explicit outputs.
 Cargo and Cabal read and update `target/` and `dist-newstyle/`; exclude those directories from inputs and restore them as outputs.
-Disable caching for image creation and Docker execution because daemon state is not a source-file output.
+Disable caching for VM execution and image preparation because host-daemon and cache-directory state are not source-file outputs.
 Use each tool's standard output directories and keep generated files out of commits.
 Haskell uses `dist-newstyle/`; Rust uses `target/`; TypeScript emits `dist/`.
 Go library builds do not need an artificial archive or executable output.
@@ -108,42 +108,38 @@ vp run e2e
 ```
 
 `vp run -r ci` checks and builds all implementations and runs native tests.
-It does not execute Docker tests or build documentation examples.
-`e2e` builds the static Linux amd64 and arm64 drivers, builds `fixtures/cli` with the `e2e-example:local` tag and its `nonroot` stage with `e2e-example-nonroot:local`, then runs the four language suites sequentially.
+It does not launch `unkernel-rs` VMs or build documentation examples.
+`vp run e2e` builds the static Linux amd64 and arm64 drivers plus `caseyard-unkernel`, then runs the `unkernel/` crate E2E and the four language E2E suites sequentially against the pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) image.
 Use `vp run @totto2727/caseyard-go#build:driver` to build only the drivers.
 Their ignored outputs are `go/target/driver-linux-amd64` and `go/target/driver-linux-arm64`.
-Standalone Docker suites require these outputs as well as the fixture image.
-Select the binary for the container architecture rather than the test host architecture.
-Keep the shared image free of Python and Go so acceptance verifies post-start executable transfer.
-Use `vp run @totto2727/caseyard-go#ci` or the corresponding Haskell, TypeScript, or Rust package name to select one graph.
-Standalone language Docker commands require the prebuilt fixture image.
+Select the binary for the guest architecture (`amd64` or `arm64`).
+Use `vp run @totto2727/caseyard-go#ci` or the corresponding Haskell, TypeScript, Rust, or `caseyard-unkernel` package name to select one graph.
 
-| Working directory | Native selection                                                        | Docker selection                                                         |
-| ----------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `go/`             | `go test -race ./...`                                                   | `go test -race -tags=e2e ./e2e`                                          |
-| `haskell/`        | `just test`                                                             | `just e2e`                                                               |
-| `typescript/`     | `vp test run --project native`; package imports use `--project package` | `vp test run --project docker`                                           |
-| `rust/`           | `cargo test --locked --all-features`                                    | `cargo test --locked --all-features --test e2e -- --ignored --nocapture` |
-| `unkernel/`       | `cargo test --locked --all-features`                                    | `just e2e` (Nix + `unkernel-rs`, selected via `vp run e2e:unkernel`)     |
+| Working directory | Native selection                                                                              | E2E selection                                                            |
+| ----------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `go/`             | `go test -race ./...`                                                                         | `go test -race -tags=e2e ./e2e`                                          |
+| `haskell/`        | `just test`                                                                                   | `just e2e`                                                               |
+| `typescript/`     | `vp test run --project native --project native-host`; package imports use `--project package` | `vp test run --project e2e`                                              |
+| `rust/`           | `cargo test --locked --all-features`                                                          | `cargo test --locked --all-features --test e2e -- --ignored --nocapture` |
+| `unkernel/`       | `cargo test --locked --all-features`                                                          | `just e2e`                                                               |
 
 Select cases with Go `-run`, Hspec `--match`, Vitest `-t`, or Cargo's test-name filter.
 Do not use environment-dependent discovery or require a full-suite test count for cleanup audits.
-Controlled HTTP/socket tests verify transport behavior, not real Docker acceptance.
+Mock NDJSON host tests verify protocol and error behavior, not real VM acceptance.
 
-Each language must verify these public behaviors against the shared image:
+Each language must verify these public behaviors against the default `nixos-kw-init-slim` guest:
 
 | Case             | Required observation                                                                                      |
 | ---------------- | --------------------------------------------------------------------------------------------------------- |
-| Greeting         | Exact stdout, empty stderr, exit zero.                                                                    |
+| User & commands  | Non-root `user`, `/home/user`, passwordless `sudo`, `nix --version`, exact stdout/stderr, argv/env.       |
 | File workflow    | Multiple commands share case state; transfers preserve exact bytes and mode `0644`.                       |
-| Expected failure | Application exit `7` is a result, not an infrastructure error.                                            |
+| Expected failure | Application nonzero exit is a result, not an infrastructure error.                                        |
 | Separate streams | Working directory and environment reach the process; stdout and stderr remain separate on failure.        |
 | Physical paths   | Regular files, directories, missing paths, literal links, and dangling links follow the public contracts. |
-| Deadline         | An indefinite command returns a deadline error and its container is removed.                              |
 | Snapshots        | Explicit path kinds, exact bytes, literal links, deterministic differences, and read failures.            |
 | Terminal session | Output-driven input, separate stdout, pipe input, resize, signals, raw output, and scope cleanup.         |
 
-Also verify isolation between scopes, owned-container cleanup, and preservation of the caller's image.
+Also verify isolation between cloned VMs, VM cleanup, and hash-cache reuse.
 Keep assertions inside standard test bodies and use the framework's equality, diff, and snapshot facilities.
 Caseyard returns command, path, file, and snapshot observations instead of implementing verdicts or snapshot persistence.
 Extract only shared lifecycle and fixtures.
@@ -151,15 +147,12 @@ Use controlled native tests for invalid inputs, transport failures, partial outp
 
 ## Implementation constraints
 
-Follow the shared public contract without adding a library-specific runner, case registry, fixed concurrency gate, or mutable Docker-client escape hatch.
+Follow the shared public contract without adding a library-specific runner, case registry, fixed concurrency gate, or mutable host-daemon escape hatch.
 Keep application workflows in consumer tests.
-Register ownership and cleanup immediately, including partial creation failures.
-Use unpredictable names and ownership labels when recovering a resource whose creation response was lost.
-Remove the inspected immutable resource ID only after verifying ownership.
-Each resource's cleanup has a fresh thirty-second total budget, including retries.
-Own attached stream connections and close them on cancellation.
-Do not infer application exit status from the host `docker exec` status or mix infrastructure diagnostics into command stderr.
-Keep transport support and cancellation limits explicit; do not infer parity from another backend.
+Register ownership and cleanup immediately, including partial startup failures.
+Each VM's cleanup has a fresh thirty-second total budget.
+Do not mix host-daemon diagnostics into guest command stderr or fabricate an exit code on signal termination.
+Keep transport support and cancellation limits explicit; do not infer parity without tests.
 
 ### Static driver
 
@@ -170,7 +163,7 @@ Do not embed binaries, run an implicit download, or require an interpreter in th
 Keep generated executables in ignored build output directories and out of commits and library archives.
 Register session ownership before returning its start response, bound all waits, preserve raw streams, and complete close cleanup before acknowledging it.
 Native driver tests verify controlled errors and transport behavior.
-Each language's real Docker tests verify its public adapter against the shared helper.
+Each language's real `unkernel-rs` E2E tests verify its public adapter against the shared helper.
 Do not infer full PTY coverage or consumer-migration success from compilation alone.
 
 ## Language-specific maintenance
@@ -179,8 +172,8 @@ Do not infer full PTY coverage or consumer-migration success from compilation al
 
 The module path is `github.com/totto2727-org/e2e/go`.
 Use the race detector and check every error; wrap causes with `%w` when adding context.
-`just ci` in `go/` checks the library and compiles the tagged Docker suite without running it.
-`just e2e` runs the suite with shuffled order and checks residual containers and image preservation.
+`just ci` in `go/` checks the library and compiles the tagged `e2e` suite without running it.
+`just e2e` runs the `unkernel-rs` acceptance suite with the race detector.
 Go's framework controls parallelism through `t.Parallel` and `-parallel`.
 
 ### Haskell
@@ -200,15 +193,15 @@ Do not weaken dependency bounds or introduce `allow-newer` for local tooling.
 
 `check` uses Vite+'s type-aware checks, `build` emits bundles and declarations, and package tests import the built public entrypoint.
 Vitest remains a development dependency; the library is framework-independent.
-Keep static native, package, and Docker projects, with native selected by default.
+Keep static `native`, `native-host`, `package`, and `e2e` Vitest projects, with `native` selected by default.
 Use the template's TypeScript presets without enumerating configuration files individually.
 
 ### Rust
 
 `just ci` in `rust/` runs rustfmt, Clippy with denied warnings, builds, native tests, and rustdoc.
 Retain locked dependencies, the existing Rust 1.88 minimum for `rust/`, and template lint policies, including forbidden unsafe code and denied unwrap/expect use.
-Keep Docker tests ignored by default.
-`unkernel/` is a separate non-published crate (`rust-version = "1.95"`, required by `unkernel-rs 0.12.0`) with its own `rust-toolchain.toml` and `e2e:unkernel` task.
+Keep `unkernel-rs` E2E tests ignored by default.
+`unkernel/` is a separate non-published crate (`rust-version = "1.95"`, required by `unkernel-rs 0.12.0`) with its own `rust-toolchain.toml` and `e2e` task.
 
 ## Publishing
 

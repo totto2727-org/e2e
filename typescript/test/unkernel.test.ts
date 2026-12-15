@@ -17,6 +17,7 @@ import {
 
 const empty = { exitCode: 0, stderr: '', stdout: '' }
 const hostBinary = nodePath.resolve(import.meta.dirname, '../../unkernel/target/release/caseyard-unkernel')
+const driverArch = process.arch === 'arm64' ? 'arm64' : 'amd64'
 const baseOptions = { hostBinary }
 const cancellationBudgetMs = 5000
 const pollTimeoutMs = 10_000
@@ -174,7 +175,7 @@ describe('unkernel-rs static driver and cancellation', () => {
     expect.hasAssertions()
     await withEnvironment(
       async (env) => {
-        await installDriver(env, await readFile(new URL('../../go/target/driver-linux-arm64', import.meta.url)))
+        await installDriver(env, await readFile(new URL(`../../go/target/driver-linux-${driverArch}`, import.meta.url)))
         const file = '/home/user/caseyard-binary'
         const link = '/home/user/caseyard-link'
         const bytes = Buffer.from([0, 255, 13, 10])

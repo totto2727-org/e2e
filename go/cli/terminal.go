@@ -58,7 +58,7 @@ type TerminalObservation struct {
 	CurrentTermios  *TerminalSettings
 }
 
-// Terminal is valid only inside its WithTerminal callback. It has no Docker escape hatch.
+// Terminal is valid only inside its WithTerminal callback. It has no host-daemon escape hatch.
 type Terminal struct {
 	gate        chan struct{}
 	environment *Environment

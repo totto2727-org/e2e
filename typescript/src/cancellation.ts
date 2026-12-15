@@ -1,7 +1,7 @@
 /**
  * Use an abort signal to limit the caller's wait.
  *
- * @param {Promise<T>} operation Promise for the Testcontainers request.
+ * @param {Promise<T>} operation Promise for the guest host request.
  * @param {AbortSignal} signal Signal that ends the wait.
  * @returns {Promise<T>} Result of the request.
  */

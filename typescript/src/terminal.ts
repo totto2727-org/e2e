@@ -255,7 +255,7 @@ const runWithTerminal = async <T>(
     lifecycle.errors.push(error)
   }
   lifecycle.closed = true
-  // Once the environment is cancelled, its container teardown is the final boundary.
+  // Once the environment is cancelled, its guest VM teardown is the final boundary.
   if (!environment.signal.aborted) {
     await closeTerminalScope(environment, path, lifecycle.errors)
   }
@@ -265,7 +265,7 @@ const runWithTerminal = async <T>(
 /**
  * Own one Linux terminal session for the callback, then close and invalidate its handle.
  *
- * @param {Environment} environment Container scope with a driver installed.
+ * @param {Environment} environment Guest environment scope with a driver installed.
  * @param {Command} command Command to run in the terminal.
  * @param {TerminalOptions} options Terminal size, input, and timeout.
  * @param {(terminal: TerminalSession) => Promise<T>} action Callback that uses the session.

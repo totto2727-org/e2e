@@ -22,14 +22,14 @@ Verify exact greeting bytes and successful application completion.
 
 ### Preconditions and fixtures
 
-- The caller has built `example-cli:local` with `echo`, `false`, and a long-running default entrypoint.
-- The native `prints_greeting_scenario` test invokes `with_environment` with a fresh container.
+- Nix and `caseyard-unkernel` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
+- The native `prints_greeting_scenario` test invokes `with_environment(&UnkernelOptions::default(), ...)` with a freshly cloned guest VM.
 - The consumer crate depends on the published `caseyard` package from crates.io, without a checkout path.
 - Place the source in the consumer's `tests/` directory so Cargo discovers it without a `[[test]]` declaration.
 
 ### Execution flow
 
-1. The ignored native `prints_greeting_scenario` Tokio test awaits `with_environment("example-cli:local", callback)`.
+1. The ignored native `prints_greeting_scenario` Tokio test awaits `with_environment(&UnkernelOptions::default(), callback)`.
 2. Await `environment.run` with `Command::new(["echo", "hello from e2e"])`, no working-directory override, and no environment overrides.
 3. Use native `assert_eq!` to compare the complete result with `CommandResult { exit_code: 0, stdout: b"hello from e2e\n".to_vec(), stderr: Vec::new() }`.
 4. Return `Ok(())` from the callback and propagate `Result<(), ScopeError<Error>>` so lifecycle failures fail the native test.
@@ -45,8 +45,8 @@ Verify exact greeting bytes and successful application completion.
 
 ### Notes
 
-- Expected byte vectors are assertions against real Docker execution, not fake results.
-- The entrypoint is marked `#[ignore]`, so ordinary `cargo test` compiles but does not execute Docker actions.
+- Expected byte vectors are assertions against real `unkernel-rs` guest execution, not fake results.
+- The entrypoint is marked `#[ignore]`, so ordinary `cargo test` compiles but does not launch guest VMs.
 - Native tests can run concurrently or be selected by name. Source order is not an execution dependency.
 
 ## `returns_expected_failure_scenario`
@@ -69,13 +69,13 @@ Verify that the expected nonzero application result remains available for exact 
 
 ### Preconditions and fixtures
 
-- The caller-built `example-cli:local` provides `false` and stays running with its default entrypoint.
-- The independent `returns_expected_failure_scenario` native test invokes `with_environment` and gets its own fresh container.
+- The default `nixos-kw-init-slim` guest provides `false`.
+- The independent `returns_expected_failure_scenario` native test invokes `with_environment(&UnkernelOptions::default(), ...)` and gets its own freshly cloned guest VM.
 
 ### Execution flow
 
-1. The ignored native `returns_expected_failure_scenario` Tokio test awaits `with_environment("example-cli:local", callback)`.
-2. Await `environment.run` with `Command::new(["false"])`, using the image working directory and default environment.
+1. The ignored native `returns_expected_failure_scenario` Tokio test awaits `with_environment(&UnkernelOptions::default(), callback)`.
+2. Await `environment.run` with `Command::new(["false"])`, using the default `/home/user` working directory and default environment.
 3. Use native `assert_eq!` to compare the complete result with `CommandResult { exit_code: 1, stdout: Vec::new(), stderr: Vec::new() }`.
 4. Return errors rather than converting them to successful outcomes.
 
@@ -90,6 +90,6 @@ Verify that the expected nonzero application result remains available for exact 
 
 ### Notes
 
-- Exit code `1` is an application result. Docker, transport, framing, and cancellation errors remain errors.
-- Testcontainers manages container cleanup. This sample does not independently inspect cleanup or identity.
-- The documented expectations are not a claim of completed Docker acceptance.
+- Exit code `1` is an application result. Host, transport, framing, and cancellation errors remain errors.
+- `with_environment` closes the cloned VM and shuts down its host process. This sample does not independently inspect cleanup or identity.
+- The documented expectations are not a claim of completed `unkernel-rs` acceptance.

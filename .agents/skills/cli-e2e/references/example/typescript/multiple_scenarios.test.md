@@ -22,13 +22,13 @@ Verify successful execution with an exact greeting, including its final newline.
 
 ### Preconditions and fixtures
 
-- The caller has built `example-cli:local` with `echo`, `false`, and a long-running default entrypoint.
-- An ordinary Vitest `test.concurrent('prints greeting', ...)` calls public `withEnvironment` from `@totto2727/caseyard` inside its callback, forwarding `context.signal` and receiving its own fresh container.
+- Nix and `caseyard-unkernel` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
+- An ordinary Vitest `test.concurrent('prints greeting', ...)` calls public `withEnvironment` from `@totto2727/caseyard` inside its callback, forwarding `{ signal }` and receiving its own freshly cloned guest VM.
 - The published `@totto2727/caseyard` dependency supplies its public JavaScript and declaration exports through npm, without checkout paths or aliases.
 
 ### Execution flow
 
-1. Inside the standard Vitest test callback, await `withEnvironment` with the image name, a command callback, and the test context's signal.
+1. Inside the standard Vitest test callback, await `withEnvironment` with a command callback and `{ signal }`.
 2. Return `environment.run` with literal argv `['echo', 'hello from e2e']`, no working-directory override, and no environment overrides.
 3. Use the test context's `expect(result).toStrictEqual(...)` to compare all actual fields with `{ exitCode: 0, stderr: '', stdout: 'hello from e2e\n' }`.
 
@@ -43,10 +43,10 @@ Verify successful execution with an exact greeting, including its final newline.
 
 ### Notes
 
-- Expected strings are assertion values, never replacements for Docker execution.
+- Expected strings are assertion values, never replacements for `unkernel-rs` guest execution.
 - Vitest controls concurrent scheduling, so source order is not a timing dependency.
-- Set the consumer's Docker test timeout to allow setup and cleanup. A 125-second timeout covers the helper's 60-second operation budget and two independent 30-second cleanup budgets.
-- Run the consumer project's Docker Vitest suite after integrating this source.
+- Set the consumer's E2E test timeout to allow setup and cleanup. A 125-second timeout covers the helper's 60-second operation budget and 30-second cleanup budget.
+- Run the consumer project's E2E Vitest suite after integrating this source.
 - This sample has no Vitest project selection or root task registration.
 
 ## `returns expected failure`
@@ -69,13 +69,13 @@ Verify that an expected nonzero application status does not become a harness fai
 
 ### Preconditions and fixtures
 
-- `example-cli:local` already exists locally, provides `false`, and remains running with its default entrypoint.
-- `returns expected failure` receives a different fresh container from `prints greeting`.
+- The default `nixos-kw-init-slim` guest provides `false`.
+- `returns expected failure` receives a different freshly cloned guest VM from `prints greeting`.
 
 ### Execution flow
 
-1. Inside the separate standard Vitest test callback, await `withEnvironment` with the image name, a command callback, and the test context's signal.
-2. Return `environment.run` with literal argv `['false']`, retaining the image working directory and default environment.
+1. Inside the separate standard Vitest test callback, await `withEnvironment` with a command callback and `{ signal }`.
+2. Return `environment.run` with literal argv `['false']`, retaining the default `/home/user` working directory and environment.
 3. Use the test context's `expect(result).toStrictEqual(...)` to compare all actual fields with `{ exitCode: 1, stderr: '', stdout: '' }`.
 
 ### Expected results
@@ -89,6 +89,6 @@ Verify that an expected nonzero application status does not become a harness fai
 
 ### Notes
 
-- Docker, transport, and cancellation errors propagate rather than being treated as the expected exit code.
-- The library owns case and lease cleanup and leaves the caller's image intact. This sample makes no separate identity or cleanup assertions.
-- These are executable expectations, not a record of completed Docker acceptance.
+- Host, transport, and cancellation errors propagate rather than being treated as the expected exit code.
+- The library owns VM cleanup and preserves cached artifacts. This sample makes no separate identity or cleanup assertions.
+- These are executable expectations, not a record of completed `unkernel-rs` acceptance.

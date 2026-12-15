@@ -8,10 +8,10 @@ Command and file APIs do not need this driver.
 | Location          | Requirement                                                                  |
 | ----------------- | ---------------------------------------------------------------------------- |
 | Build host        | Go and a trusted Caseyard checkout at the SDK revision                       |
-| Application image | Linux amd64 or arm64, `mktemp`, and a writable `/tmp` that permits execution |
-| Terminal sessions | `/dev/ptmx` and `/dev/pts` in the container                                  |
+| Guest image       | Linux amd64 or arm64, `mktemp`, and a writable `/tmp` that permits execution |
+| Terminal sessions | `/dev/ptmx` and `/dev/pts` in the guest                                      |
 
-The application image needs neither Go nor Python.
+The guest image needs neither Go nor Python.
 The SDK does not embed or download an executable.
 
 ## Build
@@ -27,8 +27,7 @@ done
 ```
 
 > [!IMPORTANT]
-> Select the **container** architecture, not the test host or Engine architecture.
-> Emulation can make these differ.
+> Select the **guest** architecture, matching the NixOS EROFS image architecture.
 > Use only trusted driver bytes from the matching SDK revision.
 > An incompatible driver fails without an automatic fallback.
 
@@ -36,13 +35,13 @@ done
 
 Read the matching executable on the host, then pass its bytes to the language's install operation after environment creation.
 
-| Language   | Installation API                                                                      |
-| ---------- | ------------------------------------------------------------------------------------- |
-| Go         | [`environment.InstallDriver(bytes)`](../go/README.md#state-and-terminal-driver-setup) |
-| Haskell    | [`installDriver environment bytes`](../haskell/README.md#driver-installation)         |
-| TypeScript | [`installDriver(environment, bytes)`](../typescript/README.md#filesystem-snapshots)   |
-| Rust       | [`env.install_driver(&bytes).await`](../rust/README.md#static-driver-installation)    |
+| Language   | Installation API                                                                     |
+| ---------- | ------------------------------------------------------------------------------------ |
+| Go         | [`environment.InstallDriver(bytes)`](../go/README.md#api)                            |
+| Haskell    | [`installDriver environment bytes`](../haskell/README.md#values-and-operations)      |
+| TypeScript | [`installDriver(environment, bytes)`](../typescript/README.md#values-and-operations) |
+| Rust       | [`env.install_driver(&bytes).await`](../rust/README.md#public-api)                   |
 
-Installation places an executable in a private directory, including in non-root images.
-The container owns its lifetime.
+Installation places an executable in a private directory, including in non-root guests.
+The guest VM owns its lifetime.
 Do not keep driver or terminal handles beyond their scope.

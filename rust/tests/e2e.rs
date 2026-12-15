@@ -1,5 +1,9 @@
-use caseyard::{Command, PathKind, UnkernelOptions, with_environment};
+use caseyard::{
+    Command, PathKind, PathState, TerminalChannel, TerminalOptions, TerminalStatus,
+    UnkernelOptions, with_environment,
+};
 use std::path::PathBuf;
+use std::time::Duration;
 
 fn unkernel_options() -> UnkernelOptions {
     let host_binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -10,10 +14,21 @@ fn unkernel_options() -> UnkernelOptions {
     }
 }
 
+fn driver_bytes() -> Vec<u8> {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        _ => "amd64",
+    };
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../go/target/driver-linux-{arch}"));
+    std::fs::read(&path).unwrap_or_else(|err| panic!("read driver {}: {err}", path.display()))
+}
+
 #[tokio::test]
 #[ignore = "requires Nix and built caseyard-unkernel binary"]
 async fn unkernel_user_based_commands_files_and_isolation() {
     let opts = unkernel_options();
+    let driver = driver_bytes();
     let res = with_environment(&opts, |env| async move {
         let who = env.run(Command::new(["id", "-un"])).await?;
         assert_eq!(who.exit_code, 0);
@@ -57,6 +72,44 @@ async fn unkernel_user_based_commands_files_and_isolation() {
             b"rust-binary.dat"
         );
         assert!(env.read_file("/home/user/rust-link").await.is_err());
+
+        // Static driver: snapshot + interactive terminal session
+        env.install_driver(&driver).await?;
+        let snap = env
+            .snapshot(["/home/user/rust-binary.dat", "/home/user/rust-link"])
+            .await?;
+        assert_eq!(
+            snap.entries.get("/home/user/rust-binary.dat"),
+            Some(&PathState::RegularFile { content: bytes })
+        );
+        assert_eq!(
+            snap.entries.get("/home/user/rust-link"),
+            Some(&PathState::Symlink {
+                target: b"rust-binary.dat".to_vec(),
+            })
+        );
+
+        env.with_terminal(
+            Command::new([
+                "sh",
+                "-c",
+                r#"stty -echo < /dev/tty && printf ready >&2 && IFS= read -r line && printf '<%s>' "$line""#,
+            ]),
+            TerminalOptions::default(),
+            |term| async move {
+                let _ = term
+                    .expect(TerminalChannel::Terminal, b"ready", Duration::from_secs(10))
+                    .await?;
+                term.send(b"rust-term\n").await?;
+                let done = term.wait(Duration::from_secs(10)).await?;
+                assert_eq!(done.status, TerminalStatus::Exited { code: 0 });
+                assert_eq!(done.stdout, b"<rust-term>");
+                Ok::<(), caseyard::Error>(())
+            },
+        )
+        .await
+        .map_err(|err| caseyard::Error::Unsupported(err.to_string()))?;
+
         Ok::<(), caseyard::Error>(())
     })
     .await;

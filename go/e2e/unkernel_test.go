@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/totto2727-org/e2e/go/cli"
 )
@@ -65,7 +67,7 @@ func TestUnkernelNixOSContract(t *testing.T) {
 		if err != nil || target != "go-bin.dat" {
 			t.Fatalf("readSymlink: target=%q err=%v", target, err)
 		}
-		driverBytes, err := os.ReadFile(filepath.Join("..", "target", "driver-linux-arm64"))
+		driverBytes, err := os.ReadFile(filepath.Join("..", "target", "driver-linux-"+runtime.GOARCH))
 		if err != nil {
 			t.Fatalf("read driver: %v", err)
 		}
@@ -75,6 +77,29 @@ func TestUnkernelNixOSContract(t *testing.T) {
 		snap, err := env.Snapshot([]string{"/home/user/go-bin.dat", "/home/user/go-link"})
 		if err != nil || len(snap.Entries()) != 2 {
 			t.Fatalf("snapshot: snap=%+v err=%v", snap.Entries(), err)
+		}
+		err = env.WithTerminal(
+			cli.Command{Args: []string{"sh", "-c", `stty -echo < /dev/tty && printf ready >&2 && IFS= read -r line && printf '<%s>' "$line"`}},
+			cli.TerminalOptions{Rows: 40, Columns: 120},
+			func(term *cli.Terminal) error {
+				if _, err := term.Expect(cli.TerminalOutput, []byte("ready"), 10*time.Second); err != nil {
+					return err
+				}
+				if _, err := term.SendInput([]byte("go-term\n")); err != nil {
+					return err
+				}
+				obs, err := term.Wait(10 * time.Second)
+				if err != nil {
+					return err
+				}
+				if obs.Status.Kind != "exited" || obs.Status.ExitCode != 0 || string(obs.Stdout) != "<go-term>" {
+					t.Fatalf("unexpected terminal observation: %+v", obs)
+				}
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("WithTerminal: %v", err)
 		}
 
 		// Clean clone isolation check

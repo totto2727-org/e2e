@@ -560,7 +560,12 @@ impl Environment {
     ///
     /// # Errors
     /// Returns input, missing parent, archive, or execution errors.
-    pub async fn write_file_mode(&self, path: &str, bytes: &[u8], mode: u32) -> Result<(), Error> {
+    pub(crate) async fn write_file_mode(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        mode: u32,
+    ) -> Result<(), Error> {
         let (directory, name) = split_guest_path(path)?;
         if !self.probe("-d", &directory).await? {
             return Err(Error::Archive(std::io::Error::new(
