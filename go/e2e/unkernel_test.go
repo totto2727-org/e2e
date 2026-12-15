@@ -16,7 +16,7 @@ import (
 
 func unkernelHostBinary(t *testing.T) string {
 	t.Helper()
-	bin, err := filepath.Abs(filepath.Join("..", "..", "unkernel", "target", "release", "caseyard-unkernel-driver"))
+	bin, err := filepath.Abs(filepath.Join("..", "..", "unkernel", "target", "release", "caseyard-host-driver-unkernel"))
 	if err != nil {
 		t.Fatal(err)
 	}

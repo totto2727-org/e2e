@@ -2,7 +2,7 @@ use crate::cache::PreparedImage;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Initial readiness banner printed by `caseyard-unkernel-driver serve`.
+/// Initial readiness banner printed by `caseyard-host-driver-unkernel serve`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadyMessage {
@@ -12,7 +12,7 @@ pub struct ReadyMessage {
     pub default_home: String,
 }
 
-/// NDJSON request sent to `caseyard-unkernel-driver serve` on stdin.
+/// NDJSON request sent to `caseyard-host-driver-unkernel serve` on stdin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum HostRequest {
@@ -45,7 +45,7 @@ pub enum HostRequest {
     },
 }
 
-/// NDJSON response emitted by `caseyard-unkernel-driver serve` on stdout.
+/// NDJSON response emitted by `caseyard-host-driver-unkernel serve` on stdout.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostResponse {

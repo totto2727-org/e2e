@@ -16,7 +16,7 @@ const defaultUser = 'user'
 const defaultHomeDir = '/home/user'
 const defaultFlakeRef = 'github:totto2727-org/unkernel-nixos/a42037596628c8487d413bf12d46b7b68cbb2034'
 const defaultFlakeAttr = 'nixos-kw-init-slim'
-const defaultHostBinary = 'caseyard-unkernel-driver'
+const defaultHostBinary = 'caseyard-host-driver-unkernel'
 const defaultPoolSize = 0
 const minNonNegativeInt = 0
 const initialRequestId = 1
@@ -167,7 +167,7 @@ const buildCommonCliArgs = (options: NormalizedHostOptions): string[] => {
 
 const parsePreparedImage = (value: unknown): PreparedUnkernelImage => {
   if (!Predicate.isObject(value)) {
-    throw new UnkernelError('Invalid prepared image payload from caseyard-unkernel-driver')
+    throw new UnkernelError('Invalid prepared image payload from caseyard-host-driver-unkernel')
   }
   const { erofsHash } = value
   const { snapshotHash } = value
@@ -183,7 +183,7 @@ const parsePreparedImage = (value: unknown): PreparedUnkernelImage => {
     !Predicate.isBoolean(erofsCacheHit) ||
     !Predicate.isBoolean(snapshotCacheHit)
   ) {
-    throw new UnkernelError('Malformed prepared image fields from caseyard-unkernel-driver')
+    throw new UnkernelError('Malformed prepared image fields from caseyard-host-driver-unkernel')
   }
   return { erofsCacheHit, erofsHash, erofsPath, snapshotCacheHit, snapshotHash, snapshotPath }
 }
@@ -249,7 +249,7 @@ export const runPrepareHost = async (
   try {
     const { code, stderr, stdout } = await spawnCollectOutput(options.hostBinary, args, signal)
     if (code !== exitCodeOk) {
-      throw new UnkernelError(`caseyard-unkernel-driver prepare exited ${String(code)}: ${stderr.trim()}`)
+      throw new UnkernelError(`caseyard-host-driver-unkernel prepare exited ${String(code)}: ${stderr.trim()}`)
     }
     const line = stdout.trim().split('\n').at(lastLineIndex) ?? ''
     return parsePreparedImage(JSON.parse(line))
@@ -260,7 +260,7 @@ export const runPrepareHost = async (
     if (error instanceof UnkernelError) {
       throw error
     }
-    throw new UnkernelError(`caseyard-unkernel-driver prepare failed: ${String(error)}`, { cause: error })
+    throw new UnkernelError(`caseyard-host-driver-unkernel prepare failed: ${String(error)}`, { cause: error })
   }
 }
 
@@ -366,7 +366,7 @@ export class UnkernelHostClient {
 
     child.on('error', (error) => {
       client.failAll(
-        new UnkernelError(`caseyard-unkernel-driver host error: ${error.message}`, { cause: error }),
+        new UnkernelError(`caseyard-host-driver-unkernel host error: ${error.message}`, { cause: error }),
         readyState,
       )
     })
@@ -375,7 +375,7 @@ export class UnkernelHostClient {
       const detail = stderr ? `: ${stderr}` : ''
       client.failAll(
         new UnkernelError(
-          `caseyard-unkernel-driver host exited (code=${String(code)}, signal=${String(exitSignal)})${detail}`,
+          `caseyard-host-driver-unkernel host exited (code=${String(code)}, signal=${String(exitSignal)})${detail}`,
         ),
         readyState,
       )
@@ -392,7 +392,7 @@ export class UnkernelHostClient {
   private async request(payload: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
     signal.throwIfAborted()
     if (!this.isAlive() || Predicate.isNullish(this.child.stdin)) {
-      throw new UnkernelError('caseyard-unkernel-driver host is not running')
+      throw new UnkernelError('caseyard-host-driver-unkernel host is not running')
     }
     const id = this.nextId
     this.nextId += requestIdStep
@@ -421,7 +421,7 @@ export class UnkernelHostClient {
     const { vmId } = response
     const { restoreMs } = response
     if (!Predicate.isString(vmId) || !Predicate.isNumber(restoreMs)) {
-      throw new UnkernelError('Invalid open response from caseyard-unkernel-driver')
+      throw new UnkernelError('Invalid open response from caseyard-host-driver-unkernel')
     }
     return { restoreMs, vmId }
   }
@@ -456,7 +456,7 @@ export class UnkernelHostClient {
     const { stdoutBase64 } = response
     const { stderrBase64 } = response
     if (!Predicate.isString(stdoutBase64) || !Predicate.isString(stderrBase64)) {
-      throw new UnkernelError('Invalid exec response from caseyard-unkernel-driver')
+      throw new UnkernelError('Invalid exec response from caseyard-host-driver-unkernel')
     }
     const exitCode = Predicate.isNumber(response['exitCode']) ? response['exitCode'] : undefined
     const guestSignal = Predicate.isNumber(response['signal']) ? response['signal'] : undefined

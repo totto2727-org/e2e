@@ -41,7 +41,7 @@ Cabal owns Haskell library dependencies.
 Nix provides `rustup`.
 `rust/rust-toolchain.toml` owns the Rust toolchain and components.
 The default shell includes Node, pnpm, Vite+, Just, Go, GHC, Cabal, Cargo, linters, and formatters.
-Nix and `caseyard-unkernel-driver` must be available for explicit E2E execution.
+Nix and `caseyard-host-driver-unkernel` must be available for explicit E2E execution.
 
 ```sh
 nix develop
@@ -108,7 +108,7 @@ vp run e2e
 
 `vp run -r ci` checks and builds all implementations and runs native tests.
 It does not launch `unkernel-rs` VMs or build documentation examples.
-`vp run e2e` builds the static Linux amd64 and aarch64 `caseyard-guest-driver` binaries plus `caseyard-unkernel-driver`, then runs the `unkernel/` crate E2E and the four language E2E suites sequentially against the pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) image.
+`vp run e2e` builds the static Linux amd64 and aarch64 `caseyard-guest-driver` binaries plus `caseyard-host-driver-unkernel`, then runs the `unkernel/` crate E2E and the four language E2E suites sequentially against the pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) image.
 Use `vp run @totto2727/caseyard-go#build:guest-driver` to build only the guest drivers.
 Their ignored outputs are `go/target/caseyard-guest-driver-linux-amd64` and `go/target/caseyard-guest-driver-linux-aarch64`.
 Select the binary for the guest architecture (`amd64` or `aarch64`).

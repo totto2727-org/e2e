@@ -150,7 +150,7 @@ export const prepareImage = async (options?: UnkernelOptions): Promise<PreparedU
 }
 
 /**
- * Shut down all pooled `caseyard-unkernel-driver` host daemons started by this process.
+ * Shut down all pooled `caseyard-host-driver-unkernel` host daemons started by this process.
  */
 export const closeHosts = async (): Promise<void> => {
   await closeAllHostClients()

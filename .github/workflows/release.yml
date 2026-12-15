@@ -15,11 +15,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04-arm
-            asset: caseyard-unkernel-driver-linux-aarch64
+            asset: caseyard-host-driver-unkernel-linux-aarch64
           - os: ubuntu-latest
-            asset: caseyard-unkernel-driver-linux-amd64
+            asset: caseyard-host-driver-unkernel-linux-amd64
           - os: macos-latest
-            asset: caseyard-unkernel-driver-darwin-arm64
+            asset: caseyard-host-driver-unkernel-darwin-arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -32,13 +32,13 @@ jobs:
           toolchain: stable
           workspaces: unkernel
 
-      - name: Build caseyard-unkernel-driver
+      - name: Build caseyard-host-driver-unkernel
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked --manifest-path unkernel/Cargo.toml --bin caseyard-unkernel-driver
+          cargo build --release --locked --manifest-path unkernel/Cargo.toml --bin caseyard-host-driver-unkernel
           mkdir -p dist
-          cp unkernel/target/release/caseyard-unkernel-driver "dist/${{ matrix.asset }}"
+          cp unkernel/target/release/caseyard-host-driver-unkernel "dist/${{ matrix.asset }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7.0.2

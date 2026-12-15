@@ -9,7 +9,7 @@ publish = false
 repository = "https://github.com/totto2727-org/e2e"
 
 [[bin]]
-name = "caseyard-unkernel-driver"
+name = "caseyard-host-driver-unkernel"
 path = "src/main.rs"
 
 [lints.rust]

@@ -51,7 +51,7 @@ spec = describe "Test.CLI.E2E" $ do
     validateUnkernelOptions (defaultUnkernelOptions { unkernelUser = Just "" }) `shouldThrow` isInvalidInput
     validateUnkernelOptions (defaultUnkernelOptions { unkernelHomeDir = Just "bad\0home" }) `shouldThrow` isInvalidInput
 
-  it "decodes caseyard-unkernel-driver prepare JSON from the last non-empty stdout line" $ do
+  it "decodes caseyard-host-driver-unkernel prepare JSON from the last non-empty stdout line" $ do
     let raw = "warning: noisy line\n{\"erofsHash\":\"eh1\",\"snapshotHash\":\"sh1\",\"erofsPath\":\"/tmp/e.erofs\",\"snapshotPath\":\"/tmp/s.ukram\",\"erofsCacheHit\":true,\"snapshotCacheHit\":false}\n"
     decodePreparedUnkernelImage raw `shouldBe` Right PreparedUnkernelImage
       { preparedErofsHash = "eh1"

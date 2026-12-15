@@ -133,12 +133,12 @@ resolveHostBinary :: UnkernelOptions -> IO FilePath
 resolveHostBinary opts = case unkernelHostBinary opts of
   Just bin -> pure bin
   Nothing -> do
-    fromEnv <- lookupEnv "CASEYARD_UNKERNEL_DRIVER_BIN"
+    fromEnv <- lookupEnv "CASEYARD_HOST_DRIVER_UNKERNEL_BIN"
     case fromEnv of
       Just bin | not (null bin) -> do
         validateString bin
         pure bin
-      _ -> pure "caseyard-unkernel-driver"
+      _ -> pure "caseyard-host-driver-unkernel"
 
 buildSubcommandArgs :: String -> UnkernelOptions -> [String]
 buildSubcommandArgs subcommand opts =
@@ -171,7 +171,7 @@ decodePreparedUnkernelImage raw = do
   let nonEmptyLines = filter (not . BS.null) (map trimAscii (B8.lines raw))
   lastLine <- case reverse nonEmptyLines of
     (l : _) -> Right l
-    [] -> Left "empty output from caseyard-unkernel-driver prepare"
+    [] -> Left "empty output from caseyard-host-driver-unkernel prepare"
   value <- either (Left . ("prepare JSON: " ++)) Right (eitherDecodeStrict' lastLine)
   either (Left . ("prepare fields: " ++)) Right (parseEither parser value)
   where
@@ -212,11 +212,11 @@ prepareImage opts = do
         case code of
           ExitSuccess -> either (throwIO . Infrastructure) pure (decodePreparedUnkernelImage outBytes)
           ExitFailure n ->
-            throwIO (Infrastructure ("caseyard-unkernel-driver prepare failed (exit " ++ show n ++ "): " ++ B8.unpack errBytes))
+            throwIO (Infrastructure ("caseyard-host-driver-unkernel prepare failed (exit " ++ show n ++ "): " ++ B8.unpack errBytes))
     _ -> do
       void (try (terminateProcess ph) :: IO (Either SomeException ()))
       void (try (waitForProcess ph) :: IO (Either SomeException ExitCode))
-      throwIO (Infrastructure "failed to capture caseyard-unkernel-driver prepare pipes")
+      throwIO (Infrastructure "failed to capture caseyard-host-driver-unkernel prepare pipes")
 
 failAllPending :: MVar PendingState -> MVar (Either E2EError ()) -> E2EError -> IO ()
 failAllPending pendingVar readyVar err = do
@@ -273,7 +273,7 @@ withEnvironment opts use = do
                   let suffix = if BS.null (trimAscii tailBytes)
                         then ""
                         else ": " ++ B8.unpack (trimAscii tailBytes)
-                  failAllPending pendingVar readyVar (Infrastructure ("caseyard-unkernel-driver host exited unexpectedly" ++ suffix))
+                  failAllPending pendingVar readyVar (Infrastructure ("caseyard-host-driver-unkernel host exited unexpectedly" ++ suffix))
                 Right rawLine -> do
                   let line = trimAscii rawLine
                   if BS.null line
@@ -342,7 +342,7 @@ withEnvironment opts use = do
       _ -> do
         void (try (terminateProcess ph) :: IO (Either SomeException ()))
         void (try (waitForProcess ph) :: IO (Either SomeException ExitCode))
-        throwIO (Infrastructure "failed to open caseyard-unkernel-driver serve pipes")
+        throwIO (Infrastructure "failed to open caseyard-host-driver-unkernel serve pipes")
 
 writeFile :: Environment -> FilePath -> BS.ByteString -> IO ()
 writeFile = writeFileMode 0o644

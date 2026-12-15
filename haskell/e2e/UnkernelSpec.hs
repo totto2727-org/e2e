@@ -13,8 +13,8 @@ import Test.CLI.E2E
 
 resolveOptions :: IO UnkernelOptions
 resolveOptions = do
-  mBin <- lookupEnv "CASEYARD_UNKERNEL_DRIVER_BIN"
-  let bin = maybe "../unkernel/target/release/caseyard-unkernel-driver" id mBin
+  mBin <- lookupEnv "CASEYARD_HOST_DRIVER_UNKERNEL_BIN"
+  let bin = maybe "../unkernel/target/release/caseyard-host-driver-unkernel" id mBin
   pure defaultUnkernelOptions { unkernelHostBinary = Just bin }
 
 driverPath :: FilePath

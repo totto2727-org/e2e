@@ -5,10 +5,10 @@ See the [shared contract](../README.md) for command, file, path, snapshot, and t
 
 ## Setup
 
-| Requirement | Value                                                                              |
-| ----------- | ---------------------------------------------------------------------------------- |
-| Go          | 1.25 or newer                                                                      |
-| Backend     | Nix and `caseyard-unkernel-driver` on `PATH` (or via `UnkernelOptions.HostBinary`) |
+| Requirement | Value                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------- |
+| Go          | 1.25 or newer                                                                           |
+| Backend     | Nix and `caseyard-host-driver-unkernel` on `PATH` (or via `UnkernelOptions.HostBinary`) |
 
 ## Usage
 

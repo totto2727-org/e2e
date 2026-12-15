@@ -16,7 +16,7 @@ import {
 } from '@totto2727/caseyard'
 
 const empty = { exitCode: 0, stderr: '', stdout: '' }
-const hostBinary = nodePath.resolve(import.meta.dirname, '../../unkernel/target/release/caseyard-unkernel-driver')
+const hostBinary = nodePath.resolve(import.meta.dirname, '../../unkernel/target/release/caseyard-host-driver-unkernel')
 const driverArch = process.arch === 'arm64' ? 'aarch64' : 'amd64'
 const baseOptions = { hostBinary }
 const cancellationBudgetMs = 5000

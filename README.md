@@ -15,7 +15,7 @@ Use Caseyard for VM cloning, command, and file operations.
 
 ## Prerequisites and setup
 
-- Nix (for building or fetching NixOS EROFS images) and the `caseyard-unkernel-driver` host binary (`unkernel/`).
+- Nix (for building or fetching NixOS EROFS images) and the `caseyard-host-driver-unkernel` host binary (`unkernel/`).
 - By default, Caseyard pins [`totto2727-org/unkernel-nixos`](https://github.com/totto2727-org/unkernel-nixos) `v0.2.1` (`nixos-kw-init-slim`), which boots as non-root `user` in `/home/user` with passwordless `sudo` and `nix` available.
 - Built EROFS images and warmed-up live RAM snapshots (`.ukram`) are cached by deterministic SHA-256 input hash; each test case clones a clean VM from the snapshot (~60 ms).
 - The language-independent cache, cloning, and lifecycle contract is specified in [unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl).
@@ -132,9 +132,9 @@ Guest VM teardown is the final process boundary after cancellation or transport 
 | Completion or failure | Close the cloned VM under a fresh 30-second cleanup budget and preserve cached artifacts.                                  |
 | Cancellation recovery | Stop awaiting host responses locally and tear down the cloned VM at scope exit.                                            |
 
-## Host daemon (`caseyard-unkernel-driver`)
+## Host daemon (`caseyard-host-driver-unkernel`)
 
-All four language libraries communicate with the shared `caseyard-unkernel-driver` NDJSON stdio host daemon (`unkernel/`).
+All four language libraries communicate with the shared `caseyard-host-driver-unkernel` NDJSON stdio host daemon (`unkernel/`).
 See [unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl) for the formal specification of cache locking, snapshot cloning, concurrent `exec`, and cancellation.
 
 ## Development

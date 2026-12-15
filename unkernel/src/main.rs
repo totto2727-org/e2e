@@ -20,7 +20,7 @@ const DEFAULT_EXEC_TIMEOUT_MS: u64 = 60_000;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "caseyard-unkernel-driver",
+    name = "caseyard-host-driver-unkernel",
     version,
     about = "Caseyard NixOS EROFS + unkernel-rs RAM-snapshot host"
 )]
@@ -136,7 +136,7 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("caseyard-unkernel-driver error: {err}");
+            eprintln!("caseyard-host-driver-unkernel error: {err}");
             ExitCode::FAILURE
         }
     }
