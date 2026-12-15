@@ -35,19 +35,31 @@ dependencies:
         commit: 'sha1-2559b44fed7d4fc978e8dd0e379661afb8b73590'
         owner_id: 80991770
         repo_id: 588678074
+    'dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31':
+        ref: 'v1'
+        commit: 'sha1-d915a31d3cb64096b97269d1c7dd6373c82e7d31'
+        owner_id: 1940490
+        repo_id: 260749683
     'github/gh-actions-lock@verify/v0.5.1':
         ref: 'verify/v0.5.1'
         commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
         owner_id: 9919
         repo_id: 1217640442
+    'swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0':
+        ref: 'v2.9.3'
+        commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
+        owner_id: 580492
+        repo_id: 298565987
     'totto2727-org/monorepo@main':
         ref: 'main'
-        commit: 'sha1-17193eb149762febddf1ce3691ccdbed2a6bf42a'
+        commit: 'sha1-de793e2f519f8fd5b847a5f628136d963498f446'
         owner_id: 120071595
         repo_id: 989977068
         uses:
             - 'determinatesystems/determinate-nix-action@d807decd753207f0fad037e6bef17ded35c92b04'
             - 'determinatesystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7'
+            - 'dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31'
+            - 'swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0'
             - 'voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76'
     'voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76':
         ref: 'v1.22.0'
