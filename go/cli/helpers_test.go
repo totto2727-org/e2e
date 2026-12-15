@@ -2,14 +2,11 @@ package cli
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"io"
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/moby/moby/api/pkg/stdcopy"
 )
 
 func TestEnvironmentRun_preserves_result_and_command(t *testing.T) {
@@ -119,20 +116,6 @@ func TestEnvironmentReadFile_returns_copied_content(t *testing.T) {
 	if got, want := string(content), "content\n"; got != want {
 		t.Fatalf("content=%q want=%q", got, want)
 	}
-}
-
-func writeFrame(writer io.Writer, stream stdcopy.StdType, content string) error {
-	var header [8]byte
-	header[0] = byte(stream)
-	binary.BigEndian.PutUint32(header[4:], uint32(len(content)))
-	if _, err := writer.Write(header[:]); err != nil {
-		return err
-	}
-	if content == "" {
-		return nil
-	}
-	_, err := io.WriteString(writer, content)
-	return err
 }
 
 type fakeContainer struct {

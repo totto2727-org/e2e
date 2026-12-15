@@ -32,6 +32,8 @@ const (
 	defaultUnkernelHome      = "/home/user"
 	unkernelHostShutdownWait = 5 * time.Second
 	unkernelScannerMaxBytes  = 64 * 1024 * 1024
+	scenarioTimeout          = time.Minute
+	containerCleanupTimeout  = 30 * time.Second
 )
 
 // UnkernelOptions configures the NixOS EROFS + unkernel-rs backend.
@@ -137,8 +139,8 @@ func (o UnkernelOptions) commonArgs() []string {
 	return args
 }
 
-// PrepareUnkernelImage builds or reuses the cached NixOS EROFS image and .ukram RAM snapshot.
-func PrepareUnkernelImage(ctx context.Context, options UnkernelOptions) (PreparedUnkernelImage, error) {
+// PrepareImage builds or reuses the cached NixOS EROFS image and .ukram RAM snapshot.
+func PrepareImage(ctx context.Context, options UnkernelOptions) (PreparedUnkernelImage, error) {
 	opts, err := options.normalize()
 	if err != nil {
 		return PreparedUnkernelImage{}, err
@@ -514,10 +516,10 @@ func (u *unkernelRuntime) CopyFileFromContainer(ctx context.Context, filePath st
 	return io.NopCloser(bytes.NewReader(found)), nil
 }
 
-// NewUnkernelEnvironment prepares an isolated NixOS EROFS + unkernel-rs guest environment
+// NewEnvironment prepares an isolated NixOS EROFS + unkernel-rs guest environment
 // cloned from a cached live RAM snapshot (.ukram). Defaults to totto2727-org/unkernel-nixos
 // v0.2.1 (nixos-kw-init-slim) running as non-root user in /home/user with passwordless sudo.
-func NewUnkernelEnvironment(t *testing.T, options UnkernelOptions) *Environment {
+func NewEnvironment(t *testing.T, options UnkernelOptions) *Environment {
 	t.Helper()
 	opts, err := options.normalize()
 	if err != nil {

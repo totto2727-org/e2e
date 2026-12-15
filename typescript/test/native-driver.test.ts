@@ -1,24 +1,33 @@
 import { describe, expect, test } from '@effect/vitest'
 import { installDriver, withTerminal } from '@totto2727/caseyard'
-import type * as testcontainers from 'testcontainers'
 
 import { getBackend, driverScoped, empty, noop, scoped } from './native-backend.ts'
+import type { MockExecResult } from './native-backend.ts'
 
 const backend = getBackend()
 
 describe('static driver installation', () => {
   test('concurrent install attempts cannot stage or overwrite a second driver', async () => {
     expect.hasAssertions()
-    const staging = Promise.withResolvers<Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>>>()
+    const staging = Promise.withResolvers<MockExecResult>()
     backend.container.exec.mockReturnValueOnce(staging.promise)
     await scoped(async (env) => {
       const first = installDriver(env, Buffer.from('first'))
       await expect(installDriver(env, Buffer.from('second'))).rejects.toThrow('already installed')
-      staging.resolve({ ...empty, output: '', stdout: '/tmp/caseyard-driver-test\n' })
+      staging.resolve({ ...empty, stdout: '/tmp/caseyard-driver-test\n' })
       await first
     })
-    expect(backend.container.copyContentToContainer).toHaveBeenCalledExactlyOnceWith([
-      { content: Buffer.from('first'), mode: 0o755, target: '/tmp/caseyard-driver-test/driver' },
+    const tarCalls = backend.container.exec.mock.calls.filter(([args]) => args[0] === 'tar')
+    expect(tarCalls).toHaveLength(1)
+    expect(tarCalls[0]?.[0]).toStrictEqual([
+      'tar',
+      '-x',
+      '-p',
+      '--no-same-owner',
+      '-f',
+      '-',
+      '-C',
+      '/tmp/caseyard-driver-test',
     ])
   })
 
@@ -29,7 +38,7 @@ describe('static driver installation', () => {
       await expect(installDriver(env, Buffer.from('executable'))).rejects.toThrow('mktemp denied')
       await expect(env.snapshot(['/path'])).rejects.toThrow('installDriver')
     })
-    expect(backend.container.copyContentToContainer).not.toHaveBeenCalled()
+    expect(backend.container.exec.mock.calls.some(([args]) => args[0] === 'tar')).toBe(false)
   })
 
   test('driver APIs reject use before installation', async () => {
@@ -48,8 +57,17 @@ describe('static driver staging', () => {
     await driverScoped(async (env) => {
       await expect(installDriver(env, Buffer.from('other'))).rejects.toThrow('already installed')
     })
-    expect(backend.container.copyContentToContainer).toHaveBeenCalledWith([
-      { content: Buffer.from('executable'), mode: 0o755, target: '/tmp/caseyard-driver-test/driver' },
+    const tarCalls = backend.container.exec.mock.calls.filter(([args]) => args[0] === 'tar')
+    expect(tarCalls).toHaveLength(1)
+    expect(tarCalls[0]?.[0]).toStrictEqual([
+      'tar',
+      '-x',
+      '-p',
+      '--no-same-owner',
+      '-f',
+      '-',
+      '-C',
+      '/tmp/caseyard-driver-test',
     ])
     expect(backend.container.exec.mock.calls.some(([args]) => args[0] === 'chmod')).toBe(false)
   })

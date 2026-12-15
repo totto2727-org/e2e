@@ -5,13 +5,12 @@ default:
 
 fix:
     golangci-lint fmt
-    golangci-lint run --build-tags=e2e,unkernel --fix ./...
+    golangci-lint run --build-tags=e2e --fix ./...
 
 check:
     golangci-lint fmt --diff
-    golangci-lint run --build-tags=e2e,unkernel ./...
+    golangci-lint run --build-tags=e2e ./...
     go test -race -tags=e2e -run '^$' ./e2e
-    go test -race -tags=unkernel -run '^$' ./e2e
 
 build:
     go build ./...
@@ -28,17 +27,7 @@ build-driver:
 test:
     go test -race ./...
 
-# The caller prepares e2e-example:local before selecting Docker acceptance.
 e2e:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    image_id=$(docker image inspect e2e-example:local --format '{{{{.Id}}')
-    go test -race -tags=e2e -v -shuffle=on -count=1 -parallel=2 -timeout=5m ./e2e
-    test "$image_id" = "$(docker image inspect e2e-example:local --format '{{{{.Id}}')"
-    remaining=$(docker ps --all --filter "ancestor=$image_id" --format '{{{{.ID}}')
-    test -z "$remaining"
-
-e2e-unkernel:
-    go test -race -tags=unkernel -v -count=1 -timeout=5m ./e2e
+    go test -race -tags=e2e -v -count=1 -timeout=5m ./e2e
 
 ci: check build test

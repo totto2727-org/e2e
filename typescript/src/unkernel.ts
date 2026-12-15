@@ -8,7 +8,6 @@ import { buffer } from 'node:stream/consumers'
 import { Predicate, String } from 'effect'
 import tar from 'tar-stream'
 
-import { untilCancelled } from './cancellation.ts'
 import { GuestEnvironment, pathValue, prepareCommand } from './environment.ts'
 import type { Command, Environment, Result } from './environment.ts'
 import { scopeResult } from './errors.ts'
@@ -21,6 +20,7 @@ import { acquireHostClient, closeAllHostClients, normalizeHostOptions, runPrepar
 import type { PreparedUnkernelImage, UnkernelHostClient, UnkernelHostOptions } from './unkernel-host.ts'
 
 export { UnkernelError } from './unkernel-error.ts'
+export { DeadlineError } from './scope.ts'
 export type { PreparedUnkernelImage } from './unkernel-host.ts'
 
 export interface UnkernelOptions extends UnkernelHostOptions {
@@ -144,7 +144,7 @@ class UnkernelEnvironment extends GuestEnvironment {
  * @param {UnkernelOptions} [options] Optional image source (`flakeRef`, `flakeDir`, or `distroFile`), cache directory, and VM parameters.
  * @returns {Promise<PreparedUnkernelImage>} Cache hashes, artifact paths, and hit flags.
  */
-export const prepareUnkernelImage = async (options?: UnkernelOptions): Promise<PreparedUnkernelImage> => {
+export const prepareImage = async (options?: UnkernelOptions): Promise<PreparedUnkernelImage> => {
   const normalized = normalizeHostOptions(options)
   return runPrepareHost(normalized, options?.signal)
 }
@@ -152,7 +152,7 @@ export const prepareUnkernelImage = async (options?: UnkernelOptions): Promise<P
 /**
  * Shut down all pooled `caseyard-unkernel` host daemons started by this process.
  */
-export const closeUnkernelHosts = async (): Promise<void> => {
+export const closeHosts = async (): Promise<void> => {
   await closeAllHostClients()
 }
 
@@ -187,7 +187,7 @@ const closeScopeVm = async <T>(lifecycle: UnkernelScope<T>): Promise<void> => {
  * @param {UnkernelOptions} [options] Optional image source (`flakeRef`, `flakeDir`, or `distroFile`), cache settings, VM parameters, and cancellation signal.
  * @returns {Promise<T>} Callback result after VM teardown.
  */
-export const withUnkernelEnvironment = async <T>(
+export const withEnvironment = async <T>(
   action: (environment: Environment) => Promise<T>,
   options?: UnkernelOptions,
 ): Promise<T> => {
@@ -201,7 +201,7 @@ export const withUnkernelEnvironment = async <T>(
     const { vmId } = await host.open(execution.signal)
     lifecycle.vmId = vmId
     const environment = new UnkernelEnvironment(host, vmId, execution.signal)
-    lifecycle.result = { value: await untilCancelled(action(environment), execution.signal) }
+    lifecycle.result = { value: await action(environment) }
     execution.signal.throwIfAborted()
   } catch (error) {
     lifecycle.errors.push(error)

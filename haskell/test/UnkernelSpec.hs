@@ -1,33 +1,38 @@
 {-# LANGUAGE OverloadedStrings #-}
 module UnkernelSpec (spec) where
 
+import Prelude hiding (readFile, writeFile)
+import qualified Prelude as P
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (bracket, try)
 import qualified Data.ByteString as BS
 import System.Process (callProcess)
 import Test.Hspec
-import Test.CLI.E2E (Command(..), E2EError(..), Output(..), Result(..))
-import Test.CLI.E2E.Unkernel
+import Test.CLI.E2E
 
 withTempScript :: String -> String -> (FilePath -> IO a) -> IO a
 withTempScript name body action =
   bracket
     (do
       let path = "/tmp/caseyard-hs-unkernel-" ++ name
-      writeFile path body
+      P.writeFile path body
       callProcess "chmod" ["0755", path]
       pure path)
     (\path -> callProcess "rm" ["-f", path])
     action
 
 spec :: Spec
-spec = describe "Test.CLI.E2E.Unkernel" $ do
+spec = describe "Test.CLI.E2E" $ do
   it "uses pinned totto2727-org/unkernel-nixos v0.2.1 nixos-kw-init-slim by default" $ do
-    defaultUnkernelFlakeRef `shouldBe` "github:totto2727-org/unkernel-nixos/a42037596628c8487d413bf12d46b7b68cbb2034"
-    defaultUnkernelFlakeAttr `shouldBe` "nixos-kw-init-slim"
+    defaultFlakeRef `shouldBe` "github:totto2727-org/unkernel-nixos/a42037596628c8487d413bf12d46b7b68cbb2034"
+    defaultFlakeAttr `shouldBe` "nixos-kw-init-slim"
     validateUnkernelOptions defaultUnkernelOptions `shouldReturn` ()
 
-  it "rejects conflicting source options and invalid bounds" $ do
+  it "rejects invalid commands and conflicting source options" $ do
+    validateCommand (Command [] Nothing []) `shouldThrow` isInvalidInput
+    validateCommand (Command [""] Nothing []) `shouldThrow` isInvalidInput
+    validateCommand (Command ["echo", "a\0b"] Nothing []) `shouldThrow` isInvalidInput
+    validateCommand (Command ["echo"] (Just "") []) `shouldThrow` isInvalidInput
     let conflicting = defaultUnkernelOptions
           { unkernelFlakeDir = Just "/tmp/a"
           , unkernelFlakeRef = Just "github:org/repo"
@@ -73,23 +78,20 @@ spec = describe "Test.CLI.E2E.Unkernel" $ do
           ]
     withTempScript "mock-host.sh" mockHost $ \scriptPath -> do
       let opts = defaultUnkernelOptions { unkernelHostBinary = Just scriptPath }
-      prepared <- prepareUnkernelImage opts
+      prepared <- prepareImage opts
       preparedErofsHash prepared `shouldBe` "e1"
       preparedSnapshotHash prepared `shouldBe` "s1"
 
-      withUnkernelEnvironment opts $ \uEnv -> do
-        -- Empty workingDir rejected before daemon exec
-        unkernelRun uEnv (Command ["fast"] (Just "") []) `shouldThrow` isInvalidInput
+      withEnvironment opts $ \uEnv -> do
+        run uEnv (Command ["fast"] (Just "") []) `shouldThrow` isInvalidInput
 
-        -- Concurrent execs on the same VM must not deadlock (out-of-order reply)
         (slowRes, fastRes) <- concurrently
-          (unkernelRun uEnv (Command ["slow"] Nothing []))
-          (unkernelRun uEnv (Command ["fast"] Nothing []))
+          (run uEnv (Command ["slow"] Nothing []))
+          (run uEnv (Command ["fast"] Nothing []))
         slowRes `shouldBe` Result 0 "slow" ""
         fastRes `shouldBe` Result 0 "fast" ""
 
-        -- Signal termination surfaces ExecutionFailed with partial stdout/stderr
-        sigRes <- try (unkernelRun uEnv (Command ["sig"] Nothing [])) :: IO (Either E2EError Result)
+        sigRes <- try (run uEnv (Command ["sig"] Nothing [])) :: IO (Either E2EError Result)
         case sigRes of
           Left (ExecutionFailed _ out) -> out `shouldBe` Output "hello" "err"
           other -> expectationFailure ("expected ExecutionFailed with partial output, got: " ++ show other)

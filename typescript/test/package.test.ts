@@ -1,42 +1,40 @@
 import { describe, expect, expectTypeOf, test } from '@effect/vitest'
 import * as cli from '@totto2727/caseyard'
-import * as unkernel from '@totto2727/caseyard/unkernel'
 // oxlint-disable-next-line rules/require-effect-vitest -- Vitest requires importing vi directly from 'vitest' to resolve its mocks API.
 import { vi } from 'vitest'
 
 describe('published package entrypoints', () => {
-  test('built package exposes only the public API through its declared entrypoints', () => {
+  test('built package exposes only the public API through its declared entrypoint', () => {
     expect(new Set(Object.keys(cli))).toStrictEqual(
       new Set([
         'DeadlineError',
-        'DockerError',
         'ExecutionError',
         'TerminalError',
+        'UnkernelError',
+        'closeHosts',
         'installDriver',
+        'prepareImage',
         'withEnvironment',
         'withTerminal',
       ]),
     )
     expect(cli.withEnvironment).toBeTypeOf('function')
+    expect(cli.prepareImage).toBeTypeOf('function')
     expect(cli.withTerminal).toBeTypeOf('function')
     expect(cli.installDriver).toBeTypeOf('function')
   })
 
-  test('built package exposes the unkernel entrypoint helpers', () => {
-    expect(new Set(Object.keys(unkernel))).toStrictEqual(
-      new Set(['UnkernelError', 'closeUnkernelHosts', 'prepareUnkernelImage', 'withUnkernelEnvironment']),
-    )
-    expect(unkernel.withUnkernelEnvironment).toBeTypeOf('function')
-    expect(unkernel.prepareUnkernelImage).toBeTypeOf('function')
-    expect(unkernel.closeUnkernelHosts).toBeTypeOf('function')
-  })
-
-  test.each(['@totto2727/caseyard/vitest', '@totto2727/caseyard/runner'])('does not export %s', (path) => {
-    expect(() => import.meta.resolve(path)).toThrow(expect.objectContaining({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }))
-  })
+  test.each(['@totto2727/caseyard/unkernel', '@totto2727/caseyard/vitest', '@totto2727/caseyard/runner'])(
+    'does not export %s',
+    (path) => {
+      expect(() => import.meta.resolve(path)).toThrow(
+        expect.objectContaining({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }),
+      )
+    },
+  )
 })
 
-describe('docker and terminal errors', () => {
+describe('unkernel and terminal errors', () => {
   test('terminal errors keep captured bytes and inherit from Error', () => {
     type Args = ConstructorParameters<typeof cli.TerminalError>
     expectTypeOf<Args[0]>().toEqualTypeOf<string>()
@@ -53,26 +51,13 @@ describe('docker and terminal errors', () => {
     expect(new cli.TerminalError('missing prompt').observation).toBeUndefined()
   })
 
-  test('docker errors accept a message, optional status code, and native ErrorOptions', () => {
-    expectTypeOf<Pick<cli.DockerError, 'statusCode'>>().toEqualTypeOf<Readonly<{ statusCode: number | undefined }>>()
-
-    const cause = Symbol('daemon failure')
-    const error = new cli.DockerError('start failed', 503, { cause })
+  test('unkernel errors accept a message and optional ErrorOptions', () => {
+    const cause = Symbol('host failure')
+    const error = new cli.UnkernelError('host failed', { cause })
     expect(error).toBeInstanceOf(Error)
-    expect(error).toMatchObject({ cause, message: 'start failed', name: 'DockerError', statusCode: 503 })
+    expect(error).toMatchObject({ cause, message: 'host failed', name: 'UnkernelError' })
     expect(Object.getOwnPropertyDescriptor(error, 'cause')?.enumerable).toBe(false)
-  })
-
-  test('docker errors support omitting status and options', () => {
-    type Args = ConstructorParameters<typeof cli.DockerError>
-    expectTypeOf<Args[0]>().toEqualTypeOf<string>()
-    expectTypeOf<Args[1]>().toEqualTypeOf<number | undefined>()
-    expectTypeOf<Args[2]>().toEqualTypeOf<ErrorOptions | undefined>()
-    expectTypeOf<Args['length']>().toEqualTypeOf<1 | 2 | 3>()
-
-    const error = new cli.DockerError('start failed')
-    expect(error.statusCode).toBeUndefined()
-    expect(error).not.toHaveProperty('cause')
+    expect(new cli.UnkernelError('host failed')).not.toHaveProperty('cause')
   })
 })
 
@@ -105,16 +90,18 @@ describe('execution and deadline errors', () => {
 })
 
 describe('environment setup', () => {
-  test('withEnvironment rejects invalid input before invoking the callback', async () => {
+  test('withEnvironment rejects conflicting sources before invoking the callback', async () => {
     const action = vi.fn<() => Promise<void>>()
-    await expect(cli.withEnvironment('', action)).rejects.toBeInstanceOf(TypeError)
+    await expect(
+      cli.withEnvironment(action, { distroFile: '/tmp/a.erofs', flakeDir: '/tmp/flake' }),
+    ).rejects.toBeInstanceOf(TypeError)
     expect(action).not.toHaveBeenCalled()
   })
 
   test('withEnvironment propagates an already aborted caller signal unchanged', async () => {
     const reason = new cli.DeadlineError()
     const action = vi.fn<() => Promise<void>>()
-    await expect(cli.withEnvironment('local', action, AbortSignal.abort(reason))).rejects.toBe(reason)
+    await expect(cli.withEnvironment(action, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
     expect(action).not.toHaveBeenCalled()
   })
 })

@@ -1,25 +1,5 @@
 import { Cause, Predicate } from 'effect'
 
-// oxlint-disable-next-line rules/require-tagged-error -- The public constructor accepts native ErrorOptions and preserves the native cause property.
-export class DockerError extends Error {
-  // oxlint-disable-next-line rules/no-readonly -- Preserve the public readonly statusCode field on DockerError.
-  public readonly statusCode: number | undefined
-
-  public constructor(message: string, statusCode?: number, options?: ErrorOptions) {
-    super(message, options)
-    this.statusCode = statusCode
-    this.name = 'DockerError'
-  }
-}
-
-export const dockerFailure = (cause: unknown): DockerError => {
-  const statusCode =
-    Predicate.isError(cause) && 'statusCode' in cause && Predicate.isNumber(cause.statusCode)
-      ? cause.statusCode
-      : undefined
-  return new DockerError('Testcontainers operation failed', statusCode, { cause })
-}
-
 const singleFailureCount = 1
 
 export interface ScopeOutcome<T> {

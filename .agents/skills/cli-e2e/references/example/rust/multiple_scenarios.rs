@@ -1,9 +1,9 @@
-use caseyard::{Command, CommandResult, Error, ScopeError, with_environment};
+use caseyard::{Command, CommandResult, Error, ScopeError, UnkernelOptions, with_environment};
 
 #[tokio::test]
-#[ignore = "requires caller-built example-cli:local and a Linux-container Docker Engine"]
+#[ignore = "requires Nix and caseyard-unkernel"]
 async fn prints_greeting_scenario() -> Result<(), ScopeError<Error>> {
-    with_environment("example-cli:local", |environment| async move {
+    with_environment(&UnkernelOptions::default(), |environment| async move {
         let actual = environment
             .run(Command::new(["echo", "hello from e2e"]))
             .await?;
@@ -21,9 +21,9 @@ async fn prints_greeting_scenario() -> Result<(), ScopeError<Error>> {
 }
 
 #[tokio::test]
-#[ignore = "requires caller-built example-cli:local and a Linux-container Docker Engine"]
+#[ignore = "requires Nix and caseyard-unkernel"]
 async fn returns_expected_failure_scenario() -> Result<(), ScopeError<Error>> {
-    with_environment("example-cli:local", |environment| async move {
+    with_environment(&UnkernelOptions::default(), |environment| async move {
         let actual = environment.run(Command::new(["false"])).await?;
         assert_eq!(
             actual,

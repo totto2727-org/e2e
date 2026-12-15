@@ -1,8 +1,8 @@
 # Caseyard
 
-Libraries for CLI end-to-end tests in disposable Linux containers.
+Libraries for CLI end-to-end tests in disposable Linux guests powered by NixOS EROFS and `unkernel-rs`.
 Define tests with your language's standard framework.
-Use Caseyard for container, command, and file operations.
+Use Caseyard for VM cloning, command, and file operations.
 
 ## Choose an implementation
 
@@ -15,16 +15,18 @@ Use Caseyard for container, command, and file operations.
 
 ## Prerequisites and setup
 
-- Access to a Linux-container Docker Engine.
-- A local application image, built before the tests.
+- Nix (for building or fetching NixOS EROFS images) and the `caseyard-unkernel` host binary (`unkernel/`).
+- By default, Caseyard pins [`totto2727-org/unkernel-nixos`](https://github.com/totto2727-org/unkernel-nixos) `v0.2.1` (`nixos-kw-init-slim`), which boots as non-root `user` in `/home/user` with passwordless `sudo` and `nix` available.
+- Built EROFS images and warmed-up live RAM snapshots (`.ukram`) are cached by deterministic SHA-256 input hash; each test case clones a clean VM from the snapshot (~60 ms).
+- The language-independent cache, cloning, and lifecycle contract is specified in [unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl).
 - The runtime and dependencies in your language guide above.
 
-| Image requirement                                                        | When needed          |
-| ------------------------------------------------------------------------ | -------------------- |
-| An entrypoint that keeps the container running, such as `sleep infinity` | All tests            |
-| `test` with `-e`, `-L`, `-f`, and `-d`                                   | Path kinds           |
-| `readlink` with `--` support                                             | Literal link targets |
-| An existing parent directory                                             | File transfers       |
+| Image requirement                  | When needed          |
+| ---------------------------------- | -------------------- |
+| `test` with `-e`, `-L`, `-f`, `-d` | Path kinds           |
+| `readlink` with `--` support       | Literal link targets |
+| `tar` with `--no-same-owner`       | File transfers       |
+| An existing parent directory       | File transfers       |
 
 Use the setup instructions in your language guide.
 The Go, Haskell, and Rust libraries do not require JavaScript tools.
@@ -32,14 +34,8 @@ The Go, Haskell, and Rust libraries do not require JavaScript tools.
 ### Static driver for snapshots and terminals
 
 Snapshots and terminals also require a caller-supplied static Linux driver.
-Follow [driver setup](./docs/driver.md) to build it for the container architecture and install it inside each environment scope.
+Follow [driver setup](./docs/driver.md) to build it for the guest architecture and install it inside each environment scope.
 Command and file APIs do not require the driver.
-
-### Nix + unkernel-rs backend
-
-Caseyard also includes a daemonless NixOS EROFS + `unkernel-rs` backend shared across all four languages (`unkernel/` host daemon + `@totto2727/caseyard/unkernel`, Rust `caseyard::unkernel`, Go `cli.NewUnkernelEnvironment`, and Haskell `Test.CLI.E2E.Unkernel`), backed by the published [`totto2727-org/unkernel-nixos`](https://github.com/totto2727-org/unkernel-nixos) `nixos-kw-init-slim` image by default.
-It caches built EROFS images and warmed-up live RAM snapshots (`.ukram`) by deterministic input hash, clones a clean guest per test case, and executes commands as non-root `user` in `/home/user` with passwordless `sudo` and `nix` available.
-Its language-independent cache, cloning, and lifecycle contract is specified in [unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl).
 
 ## Purpose and boundaries
 

@@ -5,18 +5,17 @@ For installation, public API behavior, and consumer requirements, use the [root 
 
 ## Repository structure
 
-| Path                                             | Maintained content                                                   |
-| ------------------------------------------------ | -------------------------------------------------------------------- |
-| `go/cli/`                                        | Go library and native tests.                                         |
-| `go/cmd/caseyard-driver/`, `go/internal/driver/` | Static Linux helper executable, private transport, and native tests. |
-| `go/e2e/`                                        | Go Docker tests, selected with the `e2e` build tag.                  |
-| `haskell/src/`, `haskell/test/`, `haskell/e2e/`  | Haskell library, native Hspec specs, and Docker Hspec specs.         |
-| `typescript/src/`, `typescript/test/`            | TypeScript library and native, package, and Docker Vitest projects.  |
-| `rust/src/`, `rust/tests/`                       | Rust library and native or ignored Docker tests.                     |
-| `unkernel/src/`, `unkernel/tests/`               | Rust `unkernel-rs` NixOS EROFS + `.ukram` backend and host daemon.   |
-| `fixtures/cli/Dockerfile`                        | Shared Linux application image for acceptance tests.                 |
-| `docs/specs/unkernel-backend.fsl`                | FSL 5 formal specification of the Nix + `unkernel-rs` backend.       |
-| `.agents/skills/cli-e2e/references/example/`     | Equivalent public-API consumer examples and their sibling documents. |
+| Path                                             | Maintained content                                                         |
+| ------------------------------------------------ | -------------------------------------------------------------------------- |
+| `go/cli/`                                        | Go library and native tests.                                               |
+| `go/cmd/caseyard-driver/`, `go/internal/driver/` | Static Linux helper executable, private transport, and native tests.       |
+| `go/e2e/`                                        | Go `unkernel-rs` acceptance tests, selected with the `e2e` build tag.      |
+| `haskell/src/`, `haskell/test/`, `haskell/e2e/`  | Haskell library, native Hspec specs, and `unkernel-rs` Hspec specs.        |
+| `typescript/src/`, `typescript/test/`            | TypeScript library and native, package, and `unkernel-rs` Vitest projects. |
+| `rust/src/`, `rust/tests/`                       | Rust library and native or ignored `unkernel-rs` tests.                    |
+| `unkernel/src/`, `unkernel/tests/`               | Rust `unkernel-rs` NixOS EROFS + `.ukram` backend and host daemon.         |
+| `docs/specs/unkernel-backend.fsl`                | FSL 5 formal specification of the Nix + `unkernel-rs` backend.             |
+| `.agents/skills/cli-e2e/references/example/`     | Equivalent public-API consumer examples and their sibling documents.       |
 
 ## Documentation ownership
 
@@ -42,7 +41,7 @@ Cabal owns Haskell library dependencies.
 Nix provides `rustup`.
 `rust/rust-toolchain.toml` owns the Rust toolchain and components.
 The default shell includes Node, pnpm, Vite+, Just, Go, GHC, Cabal, Cargo, linters, and formatters.
-Docker must be available for explicit E2E execution.
+Nix and `caseyard-unkernel` must be available for explicit E2E execution.
 
 ```sh
 nix develop
@@ -65,12 +64,12 @@ Review any newly required lifecycle script before granting package-specific perm
 | Task            | Purpose                                                                                   |
 | --------------- | ----------------------------------------------------------------------------------------- |
 | `fix`           | Formatter and linter autofixes. Cache enabled by default.                                 |
-| `check`         | Formatting, linting, and type checks. Compile Docker test sources without executing them. |
+| `check`         | Formatting, linting, and type checks. Compile E2E test sources without executing them.    |
 | `build`         | Produce the application or library artifacts.                                             |
-| `test`          | Lightweight reproducible tests, including controlled transport fixtures. No Docker.       |
+| `test`          | Lightweight reproducible tests, including mock NDJSON host fixtures.                      |
 | `pre*`, `post*` | Required preparation or follow-up stages, wired with explicit dependencies.               |
-| `ci`            | Checks, builds, and native tests without Docker.                                          |
-| `e2e`           | Explicit, uncached Docker acceptance for the four implementations.                        |
+| `ci`            | Checks, builds, and native tests without launching VMs.                                   |
+| `e2e`           | Explicit, uncached `unkernel-rs` NixOS acceptance for `unkernel/` and all four languages. |
 
 Use Vite+ for cross-project orchestration and caching.
 Use `vp run -r <task>` to select workspace packages instead of listing their names in an aggregate.

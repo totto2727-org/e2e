@@ -1,4 +1,4 @@
-//go:build unkernel
+//go:build e2e
 
 package e2e
 
@@ -25,7 +25,7 @@ func TestUnkernelNixOSContract(t *testing.T) {
 	opts := cli.UnkernelOptions{HostBinary: unkernelHostBinary(t)}
 
 	t.Run("user home sudo nix and commands", func(t *testing.T) {
-		env := cli.NewUnkernelEnvironment(t, opts)
+		env := cli.NewEnvironment(t, opts)
 		who, err := env.Run(cli.Command{Args: []string{"id", "-un"}})
 		if err != nil || who.ExitCode != 0 || who.Stdout != "user\n" {
 			t.Fatalf("unexpected id: %+v err=%v", who, err)
@@ -45,7 +45,7 @@ func TestUnkernelNixOSContract(t *testing.T) {
 	})
 
 	t.Run("files symlinks driver snapshot and clone isolation", func(t *testing.T) {
-		env := cli.NewUnkernelEnvironment(t, opts)
+		env := cli.NewEnvironment(t, opts)
 		data := []byte{0, 255, 10, 13, 1}
 		if err := env.WriteFile("/home/user/go-bin.dat", data); err != nil {
 			t.Fatalf("write file: %v", err)
@@ -78,7 +78,7 @@ func TestUnkernelNixOSContract(t *testing.T) {
 		}
 
 		// Clean clone isolation check
-		env2 := cli.NewUnkernelEnvironment(t, opts)
+		env2 := cli.NewEnvironment(t, opts)
 		missing, err := env2.PathKind("/home/user/go-bin.dat")
 		if err != nil || missing != cli.PathMissing {
 			t.Fatalf("expected clean clone, got kind=%v err=%v", missing, err)

@@ -47,9 +47,9 @@ func TestUnkernelMockHostDecodeAndCorruptJSONReap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("write prepare script: %v", err)
 	}
-	prepared, err := PrepareUnkernelImage(context.Background(), UnkernelOptions{HostBinary: prepareScript})
+	prepared, err := PrepareImage(context.Background(), UnkernelOptions{HostBinary: prepareScript})
 	if err != nil {
-		t.Fatalf("PrepareUnkernelImage: %v", err)
+		t.Fatalf("PrepareImage: %v", err)
 	}
 	if prepared.ErofsHash != "eh" || prepared.SnapshotHash != "sh" || !prepared.ErofsCacheHit || prepared.SnapshotCacheHit {
 		t.Fatalf("unexpected prepared result: %+v", prepared)

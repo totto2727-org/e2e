@@ -7,10 +7,9 @@ export default defineConfig({
       'build:driver': { cache: true, command: 'just build-driver' },
       check: { cache: true, command: 'just check' },
       ci: { command: '', dependsOn: ['check', 'build', 'test'] },
-      e2e: { cache: false, command: 'just e2e' },
-      'e2e:unkernel': {
+      e2e: {
         cache: false,
-        command: 'just e2e-unkernel',
+        command: 'just e2e',
         dependsOn: ['build:driver', '@totto2727/caseyard-unkernel#build:release'],
       },
       fix: { cache: true, command: 'just fix' },

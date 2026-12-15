@@ -2,13 +2,14 @@
 import nodePath from 'node:path'
 
 import { afterAll, describe, expect, test } from '@effect/vitest'
-import { DeadlineError, ExecutionError } from '@totto2727/caseyard'
 import {
+  DeadlineError,
+  ExecutionError,
   UnkernelError,
-  closeUnkernelHosts,
-  prepareUnkernelImage,
-  withUnkernelEnvironment,
-} from '@totto2727/caseyard/unkernel'
+  closeHosts,
+  prepareImage,
+  withEnvironment,
+} from '@totto2727/caseyard'
 // oxlint-disable-next-line rules/require-effect-vitest -- Vitest requires importing vi directly from 'vitest' to resolve its mocks API.
 import { vi } from 'vitest'
 
@@ -19,11 +20,11 @@ const cancelDelayMs = 20
 describe('unkernel option validation and cancellation', () => {
   test('rejects mutually exclusive flakeRef, flakeDir, and distroFile sources', async () => {
     const action = vi.fn<() => Promise<void>>()
+    await expect(withEnvironment(action, { distroFile: '/tmp/a.erofs', flakeDir: mockFlakeDir })).rejects.toThrow(
+      'Specify at most one of flakeRef, flakeDir, or distroFile',
+    )
     await expect(
-      withUnkernelEnvironment(action, { distroFile: '/tmp/a.erofs', flakeDir: mockFlakeDir }),
-    ).rejects.toThrow('Specify at most one of flakeRef, flakeDir, or distroFile')
-    await expect(
-      withUnkernelEnvironment(action, {
+      withEnvironment(action, {
         flakeDir: mockFlakeDir,
         flakeRef: 'github:totto2727-org/unkernel-nixos/v0.2.0',
       }),
@@ -32,30 +33,30 @@ describe('unkernel option validation and cancellation', () => {
   })
 
   test('rejects invalid memoryMiB, cpus, and NUL strings before starting a host', async () => {
-    await expect(prepareUnkernelImage({ flakeDir: mockFlakeDir, memoryMiB: 16 })).rejects.toBeInstanceOf(TypeError)
-    await expect(prepareUnkernelImage({ cpus: 0, flakeDir: mockFlakeDir })).rejects.toBeInstanceOf(TypeError)
-    await expect(prepareUnkernelImage({ flakeDir: mockFlakeDir, user: 'bad\0user' })).rejects.toBeInstanceOf(TypeError)
-    await expect(prepareUnkernelImage({ flakeAttr: '', flakeDir: mockFlakeDir })).rejects.toBeInstanceOf(TypeError)
+    await expect(prepareImage({ flakeDir: mockFlakeDir, memoryMiB: 16 })).rejects.toBeInstanceOf(TypeError)
+    await expect(prepareImage({ cpus: 0, flakeDir: mockFlakeDir })).rejects.toBeInstanceOf(TypeError)
+    await expect(prepareImage({ flakeDir: mockFlakeDir, user: 'bad\0user' })).rejects.toBeInstanceOf(TypeError)
+    await expect(prepareImage({ flakeAttr: '', flakeDir: mockFlakeDir })).rejects.toBeInstanceOf(TypeError)
   })
 
   test('propagates an already aborted signal without invoking the callback', async () => {
     const reason = new DeadlineError()
     const action = vi.fn<() => Promise<void>>()
-    await expect(
-      withUnkernelEnvironment(action, { flakeDir: mockFlakeDir, signal: AbortSignal.abort(reason) }),
-    ).rejects.toBe(reason)
+    await expect(withEnvironment(action, { flakeDir: mockFlakeDir, signal: AbortSignal.abort(reason) })).rejects.toBe(
+      reason,
+    )
     expect(action).not.toHaveBeenCalled()
   })
 })
 
 describe('unkernel host protocol and failure handling', () => {
   afterAll(async () => {
-    await closeUnkernelHosts()
+    await closeHosts()
   })
 
   test('fails fast on corrupt NDJSON after ready and on unexpected daemon exit', async () => {
     await expect(
-      withUnkernelEnvironment(async (env) => env.run({ args: ['echo', 'hi'] }), {
+      withEnvironment(async (env) => env.run({ args: ['echo', 'hi'] }), {
         flakeAttr: 'corrupt-json',
         flakeDir: mockFlakeDir,
         hostBinary: mockHostBinary,
@@ -63,7 +64,7 @@ describe('unkernel host protocol and failure handling', () => {
     ).rejects.toBeInstanceOf(ExecutionError)
 
     await expect(
-      withUnkernelEnvironment(async (env) => env.run({ args: ['echo', 'hi'] }), {
+      withEnvironment(async (env) => env.run({ args: ['echo', 'hi'] }), {
         flakeAttr: 'crash-exec',
         flakeDir: mockFlakeDir,
         hostBinary: mockHostBinary,
@@ -73,7 +74,7 @@ describe('unkernel host protocol and failure handling', () => {
 
   test('preserves partial stdout/stderr on signal termination and rejects invalid readFile archives', async () => {
     expect.hasAssertions()
-    await withUnkernelEnvironment(
+    await withEnvironment(
       async (env) => {
         const failure: unknown = await env.run({ args: ['true'] }).catch((error: unknown) => error)
         expect(failure).toBeInstanceOf(ExecutionError)
@@ -85,7 +86,7 @@ describe('unkernel host protocol and failure handling', () => {
       { flakeAttr: 'signal-exec', flakeDir: mockFlakeDir, hostBinary: mockHostBinary },
     )
 
-    await withUnkernelEnvironment(
+    await withEnvironment(
       async (env) => {
         await expect(env.readFile('/home/user/file')).rejects.toThrow('Unexpected end of data')
       },
@@ -97,7 +98,7 @@ describe('unkernel host protocol and failure handling', () => {
     // oxlint-disable-next-line rules/require-tagged-error -- Test asserts native callback error is combined with cleanup error in AggregateError.
     const callbackFailure = new Error('callback boom')
     await expect(
-      withUnkernelEnvironment(
+      withEnvironment(
         () => {
           throw callbackFailure
         },
@@ -109,13 +110,13 @@ describe('unkernel host protocol and failure handling', () => {
   test('cancelling one caller during shared daemon startup does not kill the daemon for a sibling caller', async () => {
     const controller = new AbortController()
     const reason = new DeadlineError()
-    const first = withUnkernelEnvironment(async (env) => env.run({ args: ['true'] }), {
+    const first = withEnvironment(async (env) => env.run({ args: ['true'] }), {
       flakeAttr: 'slow-ready',
       flakeDir: mockFlakeDir,
       hostBinary: mockHostBinary,
       signal: controller.signal,
     })
-    const second = withUnkernelEnvironment(async (env) => env.run({ args: ['true'] }), {
+    const second = withEnvironment(async (env) => env.run({ args: ['true'] }), {
       flakeAttr: 'slow-ready',
       flakeDir: mockFlakeDir,
       hostBinary: mockHostBinary,

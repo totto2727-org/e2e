@@ -3,7 +3,7 @@ name = "caseyard"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Small async Docker-backed CLI end-to-end test library"
+description = "Small async NixOS + unkernel-rs CLI end-to-end test library"
 license = "MIT"
 license-file = "../LICENSE"
 publish = ["crates-io"]
@@ -21,7 +21,6 @@ expect_used = "deny"
 
 [dependencies]
 base64 = "0.22"
-testcontainers = { version = "0.28", features = ["watchdog"] }
 futures-util = "0.3"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"

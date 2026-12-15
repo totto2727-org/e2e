@@ -2,7 +2,6 @@ import { assert, describe, expect, test } from '@effect/vitest'
 import { withEnvironment, withTerminal } from '@totto2727/caseyard'
 import type { TerminalSession } from '@totto2727/caseyard'
 import { Predicate } from 'effect'
-import type * as testcontainers from 'testcontainers'
 // oxlint-disable-next-line rules/require-effect-vitest -- Vitest requires importing vi directly from 'vitest' to resolve its mocks API.
 import { vi } from 'vitest'
 
@@ -17,6 +16,7 @@ import {
   noop,
   scoped,
 } from './native-backend.ts'
+import type { MockExecResult } from './native-backend.ts'
 
 const backend = getBackend()
 
@@ -31,9 +31,7 @@ const terminalObservation = {
 }
 
 const terminalBackend = (value: unknown = terminalObservation): void => {
-  const responseFor = (
-    args: string | Readonly<string[]>,
-  ): Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>> => {
+  const responseFor = (args: Readonly<string[]>): MockExecResult => {
     if (args[1] === 'start') {
       return driverResult({ path: '/tmp/caseyard-pty-test/socket' })
     }
@@ -62,9 +60,8 @@ describe('scoped terminals', () => {
     const controller = new AbortController()
     const reason = Symbol('cancel during terminal close')
     const closing = Promise.withResolvers<true>()
-    const closed = Promise.withResolvers<Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>>>()
+    const closed = Promise.withResolvers<MockExecResult>()
     const execution = withEnvironment(
-      'local',
       async (env) => {
         await installMock(env)
         await withTerminal(env, { args: ['tool'] }, undefined, async () => {
@@ -75,7 +72,7 @@ describe('scoped terminals', () => {
           await noop()
         })
       },
-      controller.signal,
+      { signal: controller.signal },
     )
     const releaseClose = async (): Promise<void> => {
       await closing.promise
@@ -130,7 +127,6 @@ describe('terminal request cancellation', () => {
     const handle: { session: TerminalSession | undefined } = { session: undefined }
     await expect(
       withEnvironment(
-        'local',
         async (env) => {
           await installMock(env)
           await withTerminal(env, { args: ['tool'] }, undefined, async (session) => {
@@ -141,7 +137,7 @@ describe('terminal request cancellation', () => {
             await expect(observing).rejects.toMatchObject({ cause: reason, name: 'ExecutionError' })
           })
         },
-        controller.signal,
+        { signal: controller.signal },
       ),
     ).rejects.toBe(reason)
     assert(handle.session, 'Expected a terminal session')

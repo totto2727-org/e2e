@@ -83,7 +83,7 @@ describe('snapshot data capture', () => {
         { path: '/missing', state: { kind: 'missing' } },
       ])
     })
-    expect(backend.container.copyArchiveFromContainer).not.toHaveBeenCalled()
+    expect(backend.container.exec.mock.calls.some(([args]) => `${args[0]} ${args[1]}` === 'tar -c')).toBe(false)
   })
 })
 

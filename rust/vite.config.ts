@@ -32,10 +32,9 @@ export default defineConfig({
       },
       'check:rustfmt': { cache: true, command: 'just check-rustfmt' },
       ci: { command: '', dependsOn: ['check', 'build', 'test'] },
-      e2e: { cache: false, command: 'just e2e' },
-      'e2e:unkernel': {
+      e2e: {
         cache: false,
-        command: 'just e2e-unkernel',
+        command: 'just e2e',
         dependsOn: ['@totto2727/caseyard-unkernel#build:release'],
       },
       fix: { command: '', dependsOn: ['fix:rustfmt', 'fix:clippy'] },

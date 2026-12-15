@@ -1,7 +1,14 @@
 export { ExecutionError } from './execution-error.ts'
-export { DockerError } from './errors.ts'
+export {
+  withEnvironment,
+  prepareImage,
+  closeHosts,
+  UnkernelError,
+  DeadlineError,
+  type UnkernelOptions,
+  type PreparedUnkernelImage,
+} from './unkernel.ts'
 export { type Environment, type Command, type Result, type PartialResult, type PathKind } from './environment.ts'
-export { withEnvironment, DeadlineError } from './runner.ts'
 export { type FilesystemSnapshot, type FileState, type SnapshotEntry } from './snapshot.ts'
 export { installDriver } from './driver.ts'
 export {

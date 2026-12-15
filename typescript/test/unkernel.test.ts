@@ -6,8 +6,14 @@ import { tmpdir } from 'node:os'
 import nodePath from 'node:path'
 
 import { afterAll, describe, expect, test } from '@effect/vitest'
-import { ExecutionError, installDriver, withTerminal } from '@totto2727/caseyard'
-import { closeUnkernelHosts, prepareUnkernelImage, withUnkernelEnvironment } from '@totto2727/caseyard/unkernel'
+import {
+  ExecutionError,
+  closeHosts,
+  installDriver,
+  prepareImage,
+  withEnvironment,
+  withTerminal,
+} from '@totto2727/caseyard'
 
 const empty = { exitCode: 0, stderr: '', stdout: '' }
 const hostBinary = nodePath.resolve(import.meta.dirname, '../../unkernel/target/release/caseyard-unkernel')
@@ -19,11 +25,11 @@ describe('unkernel-rs hash cache', () => {
   test('reuses hash-cached EROFS and live RAM snapshot across repeated preparations', async ({ signal }) => {
     const cacheDir = await mkdtemp(nodePath.join(tmpdir(), 'caseyard-unkernel-cache-'))
     try {
-      const first = await prepareUnkernelImage({ ...baseOptions, cacheDir, signal })
+      const first = await prepareImage({ ...baseOptions, cacheDir, signal })
       expect(first).toMatchObject({ erofsCacheHit: false, snapshotCacheHit: false })
       expect(first.erofsHash).toMatch(/^[0-9a-f]{64}$/u)
 
-      const second = await prepareUnkernelImage({ ...baseOptions, cacheDir, signal })
+      const second = await prepareImage({ ...baseOptions, cacheDir, signal })
       expect(second).toMatchObject({
         erofsCacheHit: true,
         erofsHash: first.erofsHash,
@@ -38,14 +44,14 @@ describe('unkernel-rs hash cache', () => {
 
 describe('unkernel-rs user-based execution and isolation', () => {
   afterAll(async () => {
-    await closeUnkernelHosts()
+    await closeHosts()
   })
 
   test('defaults to non-root user in /home/user with passwordless sudo and preserves argv/env/streams', async ({
     signal,
   }) => {
     expect.hasAssertions()
-    await withUnkernelEnvironment(
+    await withEnvironment(
       async (env) => {
         await expect(
           Promise.all([
@@ -95,7 +101,7 @@ describe('unkernel-rs user-based execution and isolation', () => {
     const file = `${directory}/binary file`
     const bytes = Buffer.from([0, 255, 10, 13, 1])
 
-    const closed = await withUnkernelEnvironment(
+    const closed = await withEnvironment(
       async (env) => {
         await expect(env.run({ args: ['mkdir', directory] })).resolves.toStrictEqual(empty)
         await env.writeFile(file, bytes)
@@ -110,7 +116,7 @@ describe('unkernel-rs user-based execution and isolation', () => {
     )
     expect(closed.aborted).toBe(true)
 
-    await withUnkernelEnvironment(
+    await withEnvironment(
       async (env) => {
         await expect(env.pathKind(directory)).resolves.toBe('missing')
       },
@@ -121,7 +127,7 @@ describe('unkernel-rs user-based execution and isolation', () => {
 
 describe('unkernel-rs physical paths and symlinks', () => {
   afterAll(async () => {
-    await closeUnkernelHosts()
+    await closeHosts()
   })
 
   test('classifies physical paths, reads literal symlinks, and rejects non-regular reads', async ({ signal }) => {
@@ -134,7 +140,7 @@ describe('unkernel-rs physical paths and symlinks', () => {
     const fifo = `${directory}/fifo`
     const bytes = Buffer.from([1, 2, 3])
 
-    await withUnkernelEnvironment(
+    await withEnvironment(
       async (env) => {
         await env.run({ args: ['mkdir', directory] })
         await env.writeFile(file, bytes)
@@ -161,12 +167,12 @@ describe('unkernel-rs physical paths and symlinks', () => {
 
 describe('unkernel-rs static driver and cancellation', () => {
   afterAll(async () => {
-    await closeUnkernelHosts()
+    await closeHosts()
   })
 
   test('installs the static driver for snapshots and interactive terminal sessions', async ({ signal }) => {
     expect.hasAssertions()
-    await withUnkernelEnvironment(
+    await withEnvironment(
       async (env) => {
         await installDriver(env, await readFile(new URL('../../go/target/driver-linux-arm64', import.meta.url)))
         const file = '/home/user/caseyard-binary'
@@ -213,7 +219,7 @@ describe('unkernel-rs static driver and cancellation', () => {
     const reason = new Error('cancel guest')
     const timing = { cancelledAt: Number.NaN, command: undefined as Promise<unknown> | undefined }
     await expect(
-      withUnkernelEnvironment(
+      withEnvironment(
         async (env) => {
           const marker = '/home/user/caseyard-running'
           timing.command = env

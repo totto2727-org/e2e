@@ -1,7 +1,7 @@
 {
   "name": "@totto2727/caseyard",
   "version": "0.1.1",
-  "description": "Isolated Linux-container CLI E2E helpers",
+  "description": "Isolated NixOS + unkernel-rs CLI E2E helpers",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -17,10 +17,6 @@
     ".": {
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
-    },
-    "./unkernel": {
-      "types": "./dist/unkernel.d.mts",
-      "import": "./dist/unkernel.mjs"
     }
   },
   "publishConfig": {
@@ -29,8 +25,7 @@
   },
   "dependencies": {
     "effect": "^4.1.5",
-    "tar-stream": "^3.2.2",
-    "testcontainers": "^12.2.1"
+    "tar-stream": "^3.2.2"
   },
   "devDependencies": {
     "@effect/vitest": "4.1.5",

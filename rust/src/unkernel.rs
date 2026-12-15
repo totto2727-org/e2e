@@ -1,9 +1,9 @@
 //! Async NixOS EROFS + `unkernel-rs` backend for Caseyard over the `caseyard-unkernel` NDJSON host.
 
 use crate::{
-    CASE_BUDGET, CLEANUP_LOCK_BUDGET, Command, CommandResult, Error, ExecutionFailure,
-    PartialOutput, PathKind, ScopeError, bounded, combine_scope, environment_entry, file_archive,
-    path_valid, valid,
+    CASE_BUDGET, CLEANUP_LOCK_BUDGET, CancelOnDrop, Command, CommandResult, Error,
+    ExecutionFailure, PartialOutput, PathKind, ScopeError, bounded, combine_scope,
+    environment_entry, file_archive, path_valid, valid,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -15,8 +15,8 @@ use std::io::Read as _;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command as TokioCommand};
@@ -174,9 +174,7 @@ pub struct PreparedUnkernelImage {
 ///
 /// # Errors
 /// Returns [`Error::InvalidInput`], [`Error::Archive`], or [`Error::Unsupported`] if preparation fails.
-pub async fn prepare_unkernel_image(
-    options: &UnkernelOptions,
-) -> Result<PreparedUnkernelImage, Error> {
+pub async fn prepare_image(options: &UnkernelOptions) -> Result<PreparedUnkernelImage, Error> {
     options.validate()?;
     let mut args = vec!["prepare".to_string()];
     args.extend(options.common_args());
@@ -437,22 +435,41 @@ async fn fail_all_pending(pending: &PendingMap, msg: &str) {
 
 /// Case-scoped operations on one freshly cloned `unkernel-rs` guest VM.
 #[derive(Clone)]
-pub struct UnkernelEnvironment {
-    host: Arc<UnkernelHost>,
+pub struct Environment {
+    host: Weak<UnkernelHost>,
     vm_id: String,
-    deadline: Instant,
-    cancel: CancellationToken,
+    pub(crate) deadline: Instant,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) driver: Arc<tokio::sync::Mutex<Option<String>>>,
 }
 
-impl UnkernelEnvironment {
+impl Environment {
+    #[cfg(test)]
+    pub(crate) fn disconnected() -> Self {
+        Self {
+            host: Weak::new(),
+            vm_id: "native-no-vm".into(),
+            deadline: Instant::now() + CASE_BUDGET,
+            cancel: CancellationToken::new(),
+            driver: Arc::new(tokio::sync::Mutex::new(None)),
+        }
+    }
+
     /// Immutable VM identifier for isolation assertions.
     #[must_use]
     pub fn vm_id(&self) -> &str {
         &self.vm_id
     }
 
-    async fn bounded<T>(&self, future: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    pub(crate) async fn bounded<T>(
+        &self,
+        future: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
         bounded(self.deadline, &self.cancel, future).await
+    }
+
+    fn owner(&self) -> Result<Arc<UnkernelHost>, Error> {
+        self.host.upgrade().ok_or(Error::Cancelled)
     }
 
     /// Execute argv without an implicit shell (defaulting to non-root `user` in `/home/user`).
@@ -497,7 +514,8 @@ impl UnkernelEnvironment {
                 );
             }
         }
-        let resp = match self.bounded(self.host.request(req)).await {
+        let host = self.owner()?;
+        let resp = match self.bounded(host.request(req)).await {
             Ok(resp) => resp,
             Err(error) => {
                 return Err(Error::Execution {
@@ -681,17 +699,18 @@ impl UnkernelEnvironment {
 ///
 /// # Panics
 /// Resumes the original callback panic after explicit VM teardown.
-pub async fn with_unkernel_environment<F, Fut, T, E>(
+pub async fn with_environment<F, Fut, T, E>(
     options: &UnkernelOptions,
     callback: F,
 ) -> Result<T, ScopeError<E>>
 where
-    F: FnOnce(UnkernelEnvironment) -> Fut,
+    F: FnOnce(Environment) -> Fut,
     Fut: Future<Output = Result<T, E>>,
 {
     options.validate().map_err(ScopeError::Infrastructure)?;
     let deadline = Instant::now() + CASE_BUDGET;
     let cancel = CancellationToken::new();
+    let _cancel_on_drop = CancelOnDrop(cancel.clone());
     let host = bounded(deadline, &cancel, UnkernelHost::start(options))
         .await
         .map_err(ScopeError::Infrastructure)?;
@@ -718,11 +737,12 @@ where
         }
     };
 
-    let env = UnkernelEnvironment {
-        host: Arc::clone(&host),
+    let env = Environment {
+        host: Arc::downgrade(&host),
         vm_id: vm_id.clone(),
         deadline,
         cancel: cancel.clone(),
+        driver: Arc::new(tokio::sync::Mutex::new(None)),
     };
     let outcome = AssertUnwindSafe(async { callback(env).await })
         .catch_unwind()
@@ -866,7 +886,7 @@ mod tests {
             host_binary: fail_script,
             ..UnkernelOptions::default()
         };
-        let err = with_unkernel_environment(&fail_opts, |_env| async { Ok::<(), Error>(()) }).await;
+        let err = with_environment(&fail_opts, |_env| async { Ok::<(), Error>(()) }).await;
         match err {
             Err(ScopeError::Infrastructure(Error::Unsupported(msg))) => {
                 assert!(
@@ -902,11 +922,11 @@ done
             host_binary: sig_script,
             ..UnkernelOptions::default()
         };
-        let prepared = prepare_unkernel_image(&sig_opts).await?;
+        let prepared = prepare_image(&sig_opts).await?;
         assert_eq!(prepared.erofs_hash, "e1");
         assert_eq!(prepared.snapshot_hash, "s1");
 
-        let outcome = with_unkernel_environment(&sig_opts, |env| async move {
+        let outcome = with_environment(&sig_opts, |env| async move {
             let res = env.run(Command::new(["echo", "hi"])).await;
             match res {
                 Err(Error::Execution { output, .. }) => {
