@@ -1,564 +1,485 @@
-// oxlint-disable-next-line rules/no-node-imports -- Spawning the native Rust unkernel-rs host daemon requires node:child_process.
-import { spawn } from 'node:child_process'
-// oxlint-disable-next-line rules/no-node-imports -- Resolving caller-supplied flake and distro paths requires node:path.
-import nodePath from 'node:path'
-// oxlint-disable-next-line rules/no-node-imports -- Reading NDJSON lines from the host daemon stdout requires node:readline.
-import { createInterface } from 'node:readline'
+import { NodeServices } from '@effect/platform-node'
+import {
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Path,
+  Predicate,
+  Queue,
+  Ref,
+  Result,
+  Scope,
+  Stream,
+} from 'effect'
+import type { Cause } from 'effect'
+import { Base64 } from 'effect/encoding'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 
-import { Predicate } from 'effect'
+import { UnkernelError } from './errors/unkernel-error.ts'
+import type { ValidationError } from './errors/validation-error.ts'
+import { decodePreparedUnkernelImageJson } from './schema.ts'
+import { buildCommonCliArgs, normalizeHostOptions } from './unkernel-options.ts'
+import type { NormalizedHostOptions, PreparedUnkernelImage, UnkernelOptions } from './unkernel-options.ts'
 
-import { untilCancelled } from './cancellation.ts'
-import { UnkernelError } from './unkernel-error.ts'
+export type { NormalizedHostOptions, PreparedUnkernelImage, UnkernelOptions } from './unkernel-options.ts'
 
-const defaultMemoryMiB = 128
-const defaultCpus = 1
-const defaultUser = 'user'
-const defaultHomeDir = '/home/user'
-const defaultFlakeRef = 'github:totto2727-org/unkernel-nixos/a42037596628c8487d413bf12d46b7b68cbb2034'
-const defaultFlakeAttr = 'nixos-kw-init-slim'
-const defaultHostBinary = 'caseyard-host-driver-unkernel'
-const defaultPoolSize = 0
-const minNonNegativeInt = 0
+type SpawnerService = Context.Service.Shape<typeof ChildProcessSpawner.ChildProcessSpawner>
+type PendingMap = Map<number, Deferred.Deferred<Record<string, unknown>, UnkernelError>>
+
+const maxStderrChars = 16_384
+const shutdownTimeout = '5 seconds'
+const vmCloseTimeout = '30 seconds'
+const forceKillGrace = '1 second'
 const initialRequestId = 1
 const requestIdStep = 1
 const lastLineIndex = -1
-const shutdownTimeoutMs = 5000
-const prepareKillGraceMs = 1000
-const maxStderrChars = 16_384
-const exitCodeOk = 0
+const successfulExitCode = 0
+const textEncoder = new TextEncoder()
 
-export interface UnkernelHostOptions {
-  flakeRef?: string
-  flakeDir?: string
-  flakeAttr?: string
-  distroFile?: string
-  cacheDir?: string
-  unkernelCacheDir?: string
-  hostBinary?: string
-  memoryMiB?: number
-  cpus?: number
+export interface HostExecParams {
+  args: Readonly<string[]>
+  cwd?: string
   user?: string
-  homeDir?: string
-  poolSize?: number
-  offline?: boolean
-}
-
-export interface PreparedUnkernelImage {
-  erofsHash: string
-  snapshotHash: string
-  erofsPath: string
-  snapshotPath: string
-  erofsCacheHit: boolean
-  snapshotCacheHit: boolean
-}
-
-export interface NormalizedHostOptions {
-  flakeRef: string | undefined
-  flakeDir: string | undefined
-  flakeAttr: string
-  distroFile: string | undefined
-  cacheDir: string | undefined
-  unkernelCacheDir: string | undefined
-  hostBinary: string
-  memoryMiB: number
-  cpus: number
-  user: string
-  homeDir: string
-  poolSize: number
-  offline: boolean
+  env?: Record<string, string>
+  stdin?: Uint8Array
+  timeoutMs?: number
 }
 
 export interface HostExecResult {
   exitCode: number | undefined
   signal: number | undefined
-  stdout: Buffer
-  stderr: Buffer
+  stdout: Uint8Array
+  stderr: Uint8Array
 }
 
-const validateStringOption = (value: unknown, name: string): string => {
-  if (!Predicate.isString(value) || !value || value.includes('\0')) {
-    // oxlint-disable-next-line rules/require-tagged-error -- Public option validation rejects malformed strings with TypeError.
-    throw new TypeError(`${name} must be a nonempty NUL-free string`)
-  }
-  return value
+export interface HostVmSession {
+  vmId: string
+  restoreMs: number
+  exec: (params: HostExecParams) => Effect.Effect<HostExecResult, UnkernelError>
 }
 
-const optionalStringOption = (value: string | undefined, name: string): string | undefined =>
-  Predicate.isNotNullish(value) ? validateStringOption(value, name) : undefined
-
-const optionalPathOption = (value: string | undefined, name: string): string | undefined =>
-  Predicate.isNotNullish(value) ? nodePath.resolve(validateStringOption(value, name)) : undefined
-
-const validateNonNegativeInt = (value: number, name: string): number => {
-  if (!Number.isInteger(value) || value < minNonNegativeInt) {
-    // oxlint-disable-next-line rules/require-tagged-error -- Public option validation rejects negative/non-integer numbers before CLI serialization with TypeError.
-    throw new TypeError(`${name} must be a non-negative integer`)
-  }
-  return value
+export interface UnkernelHostService {
+  prepare: (options?: UnkernelOptions) => Effect.Effect<PreparedUnkernelImage, UnkernelError | ValidationError>
+  open: (options?: UnkernelOptions) => Effect.Effect<HostVmSession, UnkernelError | ValidationError, Scope.Scope>
+  closeAll: () => Effect.Effect<void>
 }
 
-const resolveImageSource = (
-  options?: UnkernelHostOptions,
-): { distroFile: string | undefined; flakeDir: string | undefined; flakeRef: string | undefined } => {
-  const flakeRef = optionalStringOption(options?.flakeRef, 'flakeRef')
-  const distroFile = optionalPathOption(options?.distroFile, 'distroFile')
-  const flakeDir = optionalPathOption(options?.flakeDir, 'flakeDir')
-  const selected = [flakeRef, distroFile, flakeDir].filter((value) => Predicate.isString(value))
-  if (selected.length > requestIdStep) {
-    // oxlint-disable-next-line rules/require-tagged-error -- Public option validation rejects mutually exclusive image sources with TypeError.
-    throw new TypeError('Specify at most one of flakeRef, flakeDir, or distroFile')
-  }
-  if (!selected.length) {
-    return { distroFile: undefined, flakeDir: undefined, flakeRef: defaultFlakeRef }
-  }
-  return { distroFile, flakeDir, flakeRef }
-}
-
-export const normalizeHostOptions = (options?: UnkernelHostOptions): NormalizedHostOptions => {
-  const { distroFile, flakeDir, flakeRef } = resolveImageSource(options)
-  return {
-    cacheDir: optionalPathOption(options?.cacheDir, 'cacheDir'),
-    cpus: validateNonNegativeInt(options?.cpus ?? defaultCpus, 'cpus'),
-    distroFile,
-    flakeAttr: optionalStringOption(options?.flakeAttr, 'flakeAttr') ?? defaultFlakeAttr,
-    flakeDir,
-    flakeRef,
-    homeDir: optionalStringOption(options?.homeDir, 'homeDir') ?? defaultHomeDir,
-    hostBinary: optionalStringOption(options?.hostBinary, 'hostBinary') ?? defaultHostBinary,
-    memoryMiB: validateNonNegativeInt(options?.memoryMiB ?? defaultMemoryMiB, 'memoryMiB'),
-    offline: options?.offline ?? false,
-    poolSize: validateNonNegativeInt(options?.poolSize ?? defaultPoolSize, 'poolSize'),
-    unkernelCacheDir: optionalPathOption(options?.unkernelCacheDir, 'unkernelCacheDir'),
-    user: optionalStringOption(options?.user, 'user') ?? defaultUser,
-  }
-}
-
-const buildCommonCliArgs = (options: NormalizedHostOptions): string[] => {
-  const args: string[] = [
-    '--mem',
-    String(options.memoryMiB),
-    '--cpus',
-    String(options.cpus),
-    '--user',
-    options.user,
-    '--home',
-    options.homeDir,
-  ]
-  if (Predicate.isString(options.flakeRef)) {
-    args.push('--flake-ref', options.flakeRef, '--flake-attr', options.flakeAttr)
-  }
-  if (Predicate.isString(options.flakeDir)) {
-    args.push('--flake-dir', options.flakeDir, '--flake-attr', options.flakeAttr)
-  }
-  if (Predicate.isString(options.distroFile)) {
-    args.push('--distro-file', options.distroFile)
-  }
-  if (Predicate.isString(options.cacheDir)) {
-    args.push('--cache-dir', options.cacheDir)
-  }
-  if (Predicate.isString(options.unkernelCacheDir)) {
-    args.push('--unkernel-cache-dir', options.unkernelCacheDir)
-  }
-  if (options.offline) {
-    args.push('--offline')
-  }
-  return args
-}
-
-const parsePreparedImage = (value: unknown): PreparedUnkernelImage => {
-  if (!Predicate.isObject(value)) {
-    throw new UnkernelError('Invalid prepared image payload from caseyard-host-driver-unkernel')
-  }
-  const { erofsHash } = value
-  const { snapshotHash } = value
-  const { erofsPath } = value
-  const { snapshotPath } = value
-  const { erofsCacheHit } = value
-  const { snapshotCacheHit } = value
-  if (
-    !Predicate.isString(erofsHash) ||
-    !Predicate.isString(snapshotHash) ||
-    !Predicate.isString(erofsPath) ||
-    !Predicate.isString(snapshotPath) ||
-    !Predicate.isBoolean(erofsCacheHit) ||
-    !Predicate.isBoolean(snapshotCacheHit)
-  ) {
-    throw new UnkernelError('Malformed prepared image fields from caseyard-host-driver-unkernel')
-  }
-  return { erofsCacheHit, erofsHash, erofsPath, snapshotCacheHit, snapshotHash, snapshotPath }
-}
+export class UnkernelHost extends Context.Service<UnkernelHost, UnkernelHostService>()(
+  '@totto2727/caseyard/UnkernelHost',
+) {}
 
 const appendBoundedTail = (current: string, chunk: string): string => {
   const combined = `${current}${chunk}`
   return combined.length > maxStderrChars ? combined.slice(-maxStderrChars) : combined
 }
 
-const terminateGracefully = (child: ReturnType<typeof spawn>): void => {
-  if (!Predicate.isNullish(child.exitCode) || child.killed) {
-    return
-  }
-  child.kill('SIGTERM')
-  const timer = setTimeout(() => {
-    if (Predicate.isNullish(child.exitCode) && !child.killed) {
-      child.kill('SIGKILL')
-    }
-  }, prepareKillGraceMs)
-  timer.unref()
+const decodeBase64Bytes = (encoded: string): Effect.Effect<Uint8Array, UnkernelError> => {
+  const decoded = Base64.decode(encoded)
+  return Result.isSuccess(decoded)
+    ? Effect.succeed(decoded.success)
+    : Effect.fail(new UnkernelError({ message: 'Invalid base64 payload from host daemon' }))
 }
 
-const spawnCollectOutput = async (
-  binary: string,
-  args: Readonly<string[]>,
-  signal?: AbortSignal,
-): Promise<{ stdout: string; stderr: string; code: number | null }> => {
-  const child = spawn(binary, [...args], { stdio: ['ignore', 'pipe', 'pipe'] })
-  const stdoutChunks: string[] = []
-  const stderrState = { tail: '' }
-  child.stdout.setEncoding('utf8')
-  child.stderr.setEncoding('utf8')
-  child.stdout.on('data', (chunk: string) => {
-    stdoutChunks.push(chunk)
+interface DaemonHandle {
+  isAlive: () => Effect.Effect<boolean>
+  openVm: () => Effect.Effect<{ vmId: string; restoreMs: number }, UnkernelError>
+  exec: (vmId: string, params: HostExecParams) => Effect.Effect<HostExecResult, UnkernelError>
+  closeVm: (vmId: string) => Effect.Effect<void, UnkernelError>
+  shutdown: () => Effect.Effect<void>
+}
+
+interface DaemonRuntime {
+  closedRef: Ref.Ref<boolean>
+  closeScope: Effect.Effect<void>
+  failAll: (reason: UnkernelError) => Effect.Effect<void>
+  killProcess: Effect.Effect<void>
+  nextIdRef: Ref.Ref<number>
+  pendingRef: Ref.Ref<PendingMap>
+  ready: Deferred.Deferred<undefined, UnkernelError>
+  stdinQueue: Queue.Queue<Uint8Array, Cause.Done>
+}
+
+const decodeExecResponse = (response: Record<string, unknown>): Effect.Effect<HostExecResult, UnkernelError> =>
+  Effect.gen(function* () {
+    const { stderrBase64, stdoutBase64 } = response
+    if (!Predicate.isString(stdoutBase64) || !Predicate.isString(stderrBase64)) {
+      return yield* new UnkernelError({ message: 'Invalid exec response from caseyard-host-driver-unkernel' })
+    }
+    const [stdout, stderr] = yield* Effect.all([decodeBase64Bytes(stdoutBase64), decodeBase64Bytes(stderrBase64)])
+    return {
+      exitCode: Predicate.isNumber(response['exitCode']) ? response['exitCode'] : undefined,
+      signal: Predicate.isNumber(response['signal']) ? response['signal'] : undefined,
+      stderr,
+      stdout,
+    }
   })
-  child.stderr.on('data', (chunk: string) => {
-    stderrState.tail = appendBoundedTail(stderrState.tail, chunk)
-  })
-  const completed = Promise.withResolvers<{ stdout: string; stderr: string; code: number | null }>()
-  child.on('error', (error) => {
-    completed.reject(error)
-  })
-  child.on('close', (code) => {
-    completed.resolve({ code, stderr: stderrState.tail, stdout: stdoutChunks.join('') })
-  })
-  if (Predicate.isNullish(signal)) {
-    return completed.promise
-  }
-  try {
-    return await untilCancelled(completed.promise, signal)
-  } catch (error) {
-    terminateGracefully(child)
-    throw error
-  }
-}
 
-export const runPrepareHost = async (
-  options: NormalizedHostOptions,
-  signal?: AbortSignal,
-): Promise<PreparedUnkernelImage> => {
-  signal?.throwIfAborted()
-  const args = ['prepare', ...buildCommonCliArgs(options)]
-  try {
-    const { code, stderr, stdout } = await spawnCollectOutput(options.hostBinary, args, signal)
-    if (code !== exitCodeOk) {
-      throw new UnkernelError(`caseyard-host-driver-unkernel prepare exited ${String(code)}: ${stderr.trim()}`)
-    }
-    const line = stdout.trim().split('\n').at(lastLineIndex) ?? ''
-    return parsePreparedImage(JSON.parse(line))
-  } catch (error) {
-    if (signal?.aborted === true) {
-      throw signal.reason
-    }
-    if (error instanceof UnkernelError) {
-      throw error
-    }
-    throw new UnkernelError(`caseyard-host-driver-unkernel prepare failed: ${String(error)}`, { cause: error })
-  }
-}
-
-interface PendingRequest {
-  resolve: (value: Record<string, unknown>) => void
-  reject: (reason: unknown) => void
-}
-
-interface ReadyState {
-  done: boolean
-  resolve: (value: undefined) => void
-  reject: (err: unknown) => void
-}
-
-const parseJsonLine = (line: string): { ok: true; value: unknown } | { ok: false; error: unknown } => {
-  try {
-    return { ok: true, value: JSON.parse(line) }
-  } catch (error) {
-    return { error, ok: false }
-  }
-}
-
-const liveClients = new Set<UnkernelHostClient>()
-
-export class UnkernelHostClient {
-  private child: ReturnType<typeof spawn>
-  private pending = new Map<number, PendingRequest>()
-  private stderrTail = ''
-  private nextId = initialRequestId
-  private closed = false
-
-  private constructor(child: ReturnType<typeof spawn>) {
-    this.child = child
-  }
-
-  private failAll(reason: unknown, readyState: ReadyState): void {
-    this.closed = true
-    liveClients.delete(this)
-    if (!readyState.done) {
-      readyState.done = true
-      readyState.reject(reason)
-    }
-    ;[...this.pending.values()].forEach((entry) => {
-      entry.reject(reason)
-    })
-    this.pending.clear()
-  }
-
-  private dispatchObject(payload: Record<string, unknown>, readyState: ReadyState): void {
-    if (!readyState.done && payload['ready'] === true) {
-      readyState.done = true
-      readyState.resolve(undefined)
+const dispatchDaemonPayload = (runtime: DaemonRuntime, payload: Record<string, unknown>): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    if (!(yield* Deferred.isDone(runtime.ready)) && payload['ready'] === true) {
+      yield* Deferred.succeed(runtime.ready, undefined).pipe(Effect.ignore)
       return
     }
     const { id } = payload
     if (!Predicate.isNumber(id)) {
       return
     }
-    const entry = this.pending.get(id)
-    if (!entry) {
-      return
+    const entry = yield* Ref.modify(runtime.pendingRef, (current) => {
+      const found = current.get(id)
+      if (Predicate.isNullish(found)) {
+        return [undefined, current] as const
+      }
+      const next = new Map(current)
+      next.delete(id)
+      return [found, next] as const
+    })
+    if (Predicate.isNotNullish(entry)) {
+      yield* Deferred.succeed(entry, payload).pipe(Effect.ignore)
     }
-    this.pending.delete(id)
-    entry.resolve(payload)
-  }
+  })
 
-  private handleLine(line: string, readyState: ReadyState): void {
+const handleDaemonLine = (runtime: DaemonRuntime, line: string): Effect.Effect<void> =>
+  Effect.gen(function* () {
     const trimmed = line.trim()
     if (!trimmed) {
       return
     }
-    const parsed = parseJsonLine(trimmed)
-    if (!parsed.ok) {
-      this.failAll(new UnkernelError(`Invalid host JSON: ${trimmed}`, { cause: parsed.error }), readyState)
-      this.kill()
+    const parsed = yield* Effect.try({
+      catch: () => new UnkernelError({ message: `Invalid host JSON: ${trimmed}` }),
+      try: () => JSON.parse(trimmed) as unknown,
+    }).pipe(Effect.result)
+    if (Result.isFailure(parsed)) {
+      yield* runtime.failAll(parsed.failure)
+      yield* runtime.killProcess
       return
     }
-    if (!Predicate.isObject(parsed.value)) {
-      this.failAll(new UnkernelError(`Invalid host message: ${trimmed}`), readyState)
-      this.kill()
+    if (!Predicate.isObject(parsed.success)) {
+      yield* runtime.failAll(new UnkernelError({ message: `Invalid host message: ${trimmed}` }))
+      yield* runtime.killProcess
       return
     }
-    this.dispatchObject(parsed.value, readyState)
-  }
-
-  public static async start(options: NormalizedHostOptions): Promise<UnkernelHostClient> {
-    const args = ['serve', ...buildCommonCliArgs(options), '--pool-size', String(options.poolSize)]
-    const child = spawn(options.hostBinary, args, { stdio: ['pipe', 'pipe', 'pipe'] })
-    const client = new UnkernelHostClient(child)
-    liveClients.add(client)
-    const ready = Promise.withResolvers<undefined>()
-    const readyState: ReadyState = { done: false, reject: ready.reject, resolve: ready.resolve }
-
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (chunk: string) => {
-      client.stderrTail = appendBoundedTail(client.stderrTail, chunk)
-    })
-
-    const lines = createInterface({ input: child.stdout })
-    lines.on('line', (line) => {
-      client.handleLine(line, readyState)
-    })
-
-    child.on('error', (error) => {
-      client.failAll(
-        new UnkernelError(`caseyard-host-driver-unkernel host error: ${error.message}`, { cause: error }),
-        readyState,
-      )
-    })
-    child.on('exit', (code, exitSignal) => {
-      const stderr = client.stderrTail.trim()
-      const detail = stderr ? `: ${stderr}` : ''
-      client.failAll(
-        new UnkernelError(
-          `caseyard-host-driver-unkernel host exited (code=${String(code)}, signal=${String(exitSignal)})${detail}`,
-        ),
-        readyState,
-      )
-    })
-
-    await ready.promise
-    return client
-  }
-
-  public isAlive(): boolean {
-    return !this.closed && Predicate.isNullish(this.child.exitCode) && !this.child.killed
-  }
-
-  private async request(payload: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
-    signal.throwIfAborted()
-    if (!this.isAlive() || Predicate.isNullish(this.child.stdin)) {
-      throw new UnkernelError('caseyard-host-driver-unkernel host is not running')
-    }
-    const id = this.nextId
-    this.nextId += requestIdStep
-    const deferred = Promise.withResolvers<Record<string, unknown>>()
-    this.pending.set(id, deferred)
-    const line = `${JSON.stringify({ ...payload, id })}\n`
-    const written = this.child.stdin.write(line)
-    if (!written) {
-      // Backpressure is handled by Node's internal stream buffer.
-    }
-    try {
-      const response = await untilCancelled(deferred.promise, signal)
-      if (response['ok'] !== true) {
-        const message = Predicate.isString(response['error']) ? response['error'] : 'Host request failed'
-        throw new UnkernelError(message)
-      }
-      return response
-    } catch (error) {
-      this.pending.delete(id)
-      throw error
-    }
-  }
-
-  public async open(signal: AbortSignal): Promise<{ vmId: string; restoreMs: number }> {
-    const response = await this.request({ op: 'open' }, signal)
-    const { vmId } = response
-    const { restoreMs } = response
-    if (!Predicate.isString(vmId) || !Predicate.isNumber(restoreMs)) {
-      throw new UnkernelError('Invalid open response from caseyard-host-driver-unkernel')
-    }
-    return { restoreMs, vmId }
-  }
-
-  public async exec(
-    vmId: string,
-    params: {
-      args: Readonly<string[]>
-      cwd?: string
-      user?: string
-      env?: Record<string, string>
-      stdin?: Uint8Array
-      timeoutMs?: number
-    },
-    signal: AbortSignal,
-  ): Promise<HostExecResult> {
-    const response = await this.request(
-      {
-        args: [...params.args],
-        ...(Predicate.isString(params.cwd) ? { cwd: params.cwd } : undefined),
-        ...(Predicate.isNotNullish(params.env) ? { env: params.env } : undefined),
-        op: 'exec',
-        ...(Predicate.isNotNullish(params.stdin)
-          ? { stdinBase64: Buffer.from(params.stdin).toString('base64') }
-          : undefined),
-        ...(Predicate.isNumber(params.timeoutMs) ? { timeoutMs: params.timeoutMs } : undefined),
-        ...(Predicate.isString(params.user) ? { user: params.user } : undefined),
-        vmId,
-      },
-      signal,
-    )
-    const { stdoutBase64 } = response
-    const { stderrBase64 } = response
-    if (!Predicate.isString(stdoutBase64) || !Predicate.isString(stderrBase64)) {
-      throw new UnkernelError('Invalid exec response from caseyard-host-driver-unkernel')
-    }
-    const exitCode = Predicate.isNumber(response['exitCode']) ? response['exitCode'] : undefined
-    const guestSignal = Predicate.isNumber(response['signal']) ? response['signal'] : undefined
-    return {
-      exitCode,
-      signal: guestSignal,
-      stderr: Buffer.from(stderrBase64, 'base64'),
-      stdout: Buffer.from(stdoutBase64, 'base64'),
-    }
-  }
-
-  public async closeVm(vmId: string, signal: AbortSignal): Promise<void> {
-    if (!this.isAlive()) {
-      return
-    }
-    await this.request({ op: 'close', vmId }, signal)
-  }
-
-  public async shutdown(): Promise<void> {
-    if (!this.isAlive()) {
-      return
-    }
-    try {
-      await this.request({ op: 'shutdown' }, AbortSignal.timeout(shutdownTimeoutMs))
-    } catch {
-      this.kill()
-    }
-  }
-
-  public kill(): void {
-    this.closed = true
-    liveClients.delete(this)
-    if (Predicate.isNullish(this.child.exitCode) && !this.child.killed) {
-      this.child.kill('SIGKILL')
-    }
-  }
-}
-
-const hostPool = new Map<string, Promise<UnkernelHostClient>>()
-const exitHookState = { registered: false }
-
-const registerExitHook = (): void => {
-  if (exitHookState.registered) {
-    return
-  }
-  exitHookState.registered = true
-  process.once('exit', () => {
-    ;[...liveClients].forEach((client) => {
-      client.kill()
-    })
-    hostPool.clear()
+    yield* dispatchDaemonPayload(runtime, parsed.success)
   })
-}
 
-const deleteIfSame = (key: string, pending: Promise<UnkernelHostClient>): void => {
-  if (hostPool.get(key) === pending) {
-    hostPool.delete(key)
-  }
-}
-
-const startPooledHost = async (key: string, options: NormalizedHostOptions): Promise<UnkernelHostClient> => {
-  const starting = UnkernelHostClient.start(options)
-  hostPool.set(key, starting)
-  return starting
-}
-
-export const acquireHostClient = async (
-  options: NormalizedHostOptions,
-  signal: AbortSignal,
-): Promise<UnkernelHostClient> => {
-  registerExitHook()
-  signal.throwIfAborted()
-  const key = JSON.stringify(options)
-  const existing = hostPool.get(key)
-  const pending = existing ?? startPooledHost(key, options)
-  try {
-    const client = await untilCancelled(pending, signal)
-    if (client.isAlive()) {
-      return client
+const sendDaemonRequest = (
+  runtime: DaemonRuntime,
+  payload: Record<string, unknown>,
+): Effect.Effect<Record<string, unknown>, UnkernelError> =>
+  Effect.gen(function* () {
+    if (yield* Ref.get(runtime.closedRef)) {
+      return yield* new UnkernelError({ message: 'caseyard-host-driver-unkernel host is not running' })
     }
-    deleteIfSame(key, pending)
-    const restarted = startPooledHost(key, options)
-    return await untilCancelled(restarted, signal)
-  } catch (error) {
-    if (!signal.aborted) {
-      deleteIfSame(key, pending)
+    const id = yield* Ref.getAndUpdate(runtime.nextIdRef, (current) => current + requestIdStep)
+    const entry = yield* Deferred.make<Record<string, unknown>, UnkernelError>()
+    yield* Ref.update(runtime.pendingRef, (current) => new Map([...current, [id, entry]]))
+    const removePending = Ref.update(runtime.pendingRef, (current) => {
+      const next = new Map(current)
+      next.delete(id)
+      return next
+    })
+    const offered = yield* Queue.offer(
+      runtime.stdinQueue,
+      textEncoder.encode(`${JSON.stringify({ ...payload, id })}\n`),
+    )
+    if (!offered) {
+      yield* removePending
+      return yield* new UnkernelError({ message: 'caseyard-host-driver-unkernel host is not running' })
     }
-    throw error
-  }
-}
+    const response = yield* Deferred.await(entry).pipe(Effect.onInterrupt(() => removePending))
+    if (response['ok'] !== true) {
+      const message = Predicate.isString(response['error']) ? response['error'] : 'Host request failed'
+      return yield* new UnkernelError({ message })
+    }
+    return response
+  })
 
-export const closeAllHostClients = async (): Promise<void> => {
-  const entries = [...hostPool.values()]
-  hostPool.clear()
-  await Promise.all(
-    entries.map(async (pending) => {
-      try {
-        const client = await pending
-        await client.shutdown()
-      } catch {
-        // Ignore startup failures during global teardown.
+const makeDaemonHandle = (runtime: DaemonRuntime): DaemonHandle => ({
+  closeVm: (vmId) =>
+    Ref.get(runtime.closedRef).pipe(
+      Effect.flatMap((closed) =>
+        closed ? Effect.void : sendDaemonRequest(runtime, { op: 'close', vmId }).pipe(Effect.asVoid),
+      ),
+    ),
+  exec: (vmId, params) =>
+    sendDaemonRequest(runtime, {
+      args: [...params.args],
+      ...(Predicate.isString(params.cwd) ? { cwd: params.cwd } : undefined),
+      ...(Predicate.isNotNullish(params.env) ? { env: params.env } : undefined),
+      op: 'exec',
+      ...(Predicate.isNotNullish(params.stdin) ? { stdinBase64: Base64.encode(params.stdin) } : undefined),
+      ...(Predicate.isNumber(params.timeoutMs) ? { timeoutMs: params.timeoutMs } : undefined),
+      ...(Predicate.isString(params.user) ? { user: params.user } : undefined),
+      vmId,
+    }).pipe(Effect.flatMap(decodeExecResponse)),
+  isAlive: () => Ref.get(runtime.closedRef).pipe(Effect.map((closed) => !closed)),
+  openVm: () =>
+    Effect.gen(function* () {
+      const response = yield* sendDaemonRequest(runtime, { op: 'open' })
+      const { restoreMs, vmId } = response
+      if (!Predicate.isString(vmId) || !Predicate.isNumber(restoreMs)) {
+        return yield* new UnkernelError({ message: 'Invalid open response from caseyard-host-driver-unkernel' })
       }
+      return { restoreMs, vmId }
+    }),
+  shutdown: () =>
+    Effect.gen(function* () {
+      if (!(yield* Ref.get(runtime.closedRef))) {
+        yield* sendDaemonRequest(runtime, { op: 'shutdown' }).pipe(
+          Effect.timeout(shutdownTimeout),
+          Effect.catchCause(() => runtime.killProcess),
+        )
+        yield* Ref.set(runtime.closedRef, true)
+        yield* Queue.end(runtime.stdinQueue).pipe(Effect.ignore)
+      }
+      yield* runtime.closeScope
+    }),
+})
+
+interface StartDaemonParams {
+  onDead: Effect.Effect<void>
+  options: NormalizedHostOptions
+  spawner: SpawnerService
+}
+
+const startDaemon = ({ onDead, options, spawner }: StartDaemonParams): Effect.Effect<DaemonHandle, UnkernelError> =>
+  Effect.gen(function* () {
+    const daemonScope = yield* Scope.make()
+    const closeDaemonScope = Scope.close(daemonScope, Exit.void)
+    const args = ['serve', ...buildCommonCliArgs(options), '--pool-size', String(options.poolSize)]
+    const command = ChildProcess.make(options.hostBinary, args, {
+      forceKillAfter: forceKillGrace,
+      stderr: 'pipe',
+      stdin: 'pipe',
+      stdout: 'pipe',
+    })
+    // oxlint-disable-next-line rules/no-effect-provide -- Bind pooled daemon subprocess lifetime to its dedicated scope so graceful shutdown runs before fiber interruption.
+    const handle = yield* Scope.provide(daemonScope)(spawner.spawn(command)).pipe(
+      Effect.tapError(() => closeDaemonScope),
+      Effect.mapError(
+        (cause) => new UnkernelError({ message: `caseyard-host-driver-unkernel host error: ${cause.message}` }),
+      ),
+    )
+
+    const ready = yield* Deferred.make<undefined, UnkernelError>()
+    const closedRef = yield* Ref.make(false)
+    const stderrRef = yield* Ref.make('')
+    const nextIdRef = yield* Ref.make(initialRequestId)
+    const pendingRef = yield* Ref.make<PendingMap>(new Map())
+    const stdinQueue = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+
+    const failAll = (reason: UnkernelError): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        yield* Ref.set(closedRef, true)
+        yield* onDead
+        yield* Deferred.fail(ready, reason).pipe(Effect.ignore)
+        const pending = yield* Ref.getAndSet(pendingRef, new Map() as PendingMap)
+        yield* Effect.forEach(pending.values(), (entry) => Deferred.fail(entry, reason).pipe(Effect.ignore), {
+          discard: true,
+        })
+        yield* Queue.end(stdinQueue).pipe(Effect.ignore)
+      })
+
+    const runtime: DaemonRuntime = {
+      closedRef,
+      closeScope: closeDaemonScope,
+      failAll,
+      killProcess: handle.kill({ killSignal: 'SIGKILL' }).pipe(Effect.ignore),
+      nextIdRef,
+      pendingRef,
+      ready,
+      stdinQueue,
+    }
+
+    yield* Stream.fromQueue(stdinQueue).pipe(
+      Stream.run(handle.stdin),
+      Effect.catchCause(() => Effect.void),
+      Effect.forkIn(daemonScope),
+    )
+    const stderrFiber = yield* handle.stderr.pipe(
+      Stream.decodeText(),
+      Stream.runForEach((chunk) => Ref.update(stderrRef, (current) => appendBoundedTail(current, chunk))),
+      Effect.catchCause(() => Effect.void),
+      Effect.forkIn(daemonScope),
+    )
+    yield* handle.stdout.pipe(
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.runForEach((line) => handleDaemonLine(runtime, line)),
+      Effect.catchCause(() => Effect.void),
+      Effect.forkIn(daemonScope),
+    )
+    yield* handle.exitCode.pipe(
+      Effect.flatMap((exitCode) =>
+        Fiber.await(stderrFiber).pipe(
+          Effect.timeout('200 millis'),
+          Effect.ignore,
+          Effect.andThen(Ref.get(stderrRef)),
+          Effect.flatMap((rawStderr) => {
+            const stderr = rawStderr.trim()
+            const detail = stderr ? `: ${stderr}` : ''
+            return failAll(
+              new UnkernelError({
+                message: `caseyard-host-driver-unkernel host exited (code=${String(exitCode)})${detail}`,
+              }),
+            )
+          }),
+        ),
+      ),
+      Effect.catchCause(() =>
+        failAll(new UnkernelError({ message: 'caseyard-host-driver-unkernel host exited unexpectedly' })),
+      ),
+      Effect.forkIn(daemonScope),
+    )
+
+    yield* Deferred.await(ready).pipe(Effect.tapError(() => closeDaemonScope))
+    return makeDaemonHandle(runtime)
+  })
+
+const runPrepare = (
+  spawner: SpawnerService,
+  options: NormalizedHostOptions,
+): Effect.Effect<PreparedUnkernelImage, UnkernelError> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const command = ChildProcess.make(options.hostBinary, ['prepare', ...buildCommonCliArgs(options)], {
+        forceKillAfter: forceKillGrace,
+        stderr: 'pipe',
+        stdin: 'ignore',
+        stdout: 'pipe',
+      })
+      const handle = yield* spawner
+        .spawn(command)
+        .pipe(
+          Effect.mapError(
+            (cause) => new UnkernelError({ message: `caseyard-host-driver-unkernel prepare failed: ${cause.message}` }),
+          ),
+        )
+      const [stdout, stderr, exitCode] = yield* Effect.all(
+        [
+          handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          handle.stderr.pipe(Stream.decodeText(), Stream.mkString),
+          handle.exitCode,
+        ],
+        { concurrency: 'unbounded' },
+      ).pipe(
+        Effect.mapError(
+          (cause) => new UnkernelError({ message: `caseyard-host-driver-unkernel prepare failed: ${cause.message}` }),
+        ),
+      )
+      if (exitCode !== successfulExitCode) {
+        return yield* new UnkernelError({
+          message: `caseyard-host-driver-unkernel prepare exited ${String(exitCode)}: ${stderr.trim()}`,
+        })
+      }
+      const line = stdout.trim().split('\n').at(lastLineIndex) ?? ''
+      return yield* decodePreparedUnkernelImageJson(line).pipe(
+        Effect.mapError(
+          () => new UnkernelError({ message: 'Malformed prepared image payload from caseyard-host-driver-unkernel' }),
+        ),
+      )
     }),
   )
-}
+
+export const makeUnkernelHost: Effect.Effect<
+  UnkernelHostService,
+  never,
+  ChildProcessSpawner.ChildProcessSpawner | Path.Path | Scope.Scope
+> = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const pathService = yield* Path.Path
+  const layerScope = yield* Scope.Scope
+  const poolRef = yield* Ref.make<Map<string, Deferred.Deferred<DaemonHandle, UnkernelError>>>(new Map())
+
+  const removeIfSame = (key: string, entry: Deferred.Deferred<DaemonHandle, UnkernelError>): Effect.Effect<void> =>
+    Ref.update(poolRef, (current) => {
+      if (current.get(key) !== entry) {
+        return current
+      }
+      const next = new Map(current)
+      next.delete(key)
+      return next
+    })
+
+  const acquireDaemon = (options: NormalizedHostOptions): Effect.Effect<DaemonHandle, UnkernelError> =>
+    Effect.gen(function* () {
+      const key = JSON.stringify(options)
+      const fresh = yield* Deferred.make<DaemonHandle, UnkernelError>()
+      const claim = yield* Ref.modify<
+        Map<string, Deferred.Deferred<DaemonHandle, UnkernelError>>,
+        { entry: Deferred.Deferred<DaemonHandle, UnkernelError>; isOwner: boolean }
+      >(poolRef, (current) => {
+        const existing = current.get(key)
+        if (Predicate.isNotNullish(existing)) {
+          return [{ entry: existing, isOwner: false }, current]
+        }
+        return [{ entry: fresh, isOwner: true }, new Map([...current, [key, fresh]])]
+      })
+      if (claim.isOwner) {
+        yield* startDaemon({ onDead: removeIfSame(key, fresh), options, spawner }).pipe(
+          Effect.matchEffect({
+            onFailure: (error) => removeIfSame(key, fresh).pipe(Effect.andThen(Deferred.fail(fresh, error))),
+            onSuccess: (daemon) => Deferred.succeed(fresh, daemon),
+          }),
+          Effect.forkIn(layerScope),
+        )
+      }
+      const daemon = yield* Deferred.await(claim.entry)
+      if (!(yield* daemon.isAlive())) {
+        yield* removeIfSame(key, claim.entry)
+        return yield* acquireDaemon(options)
+      }
+      return daemon
+    })
+
+  const closeAll = (): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const entries = yield* Ref.getAndSet(poolRef, new Map<string, Deferred.Deferred<DaemonHandle, UnkernelError>>())
+      yield* Effect.forEach(
+        entries.values(),
+        (entry) =>
+          Deferred.isDone(entry).pipe(
+            Effect.flatMap((done) =>
+              done
+                ? Deferred.await(entry).pipe(
+                    Effect.flatMap((daemon) => daemon.shutdown()),
+                    Effect.ignore,
+                  )
+                : Effect.void,
+            ),
+          ),
+        { concurrency: 'unbounded', discard: true },
+      )
+    })
+
+  yield* Effect.addFinalizer(() => closeAll())
+
+  return {
+    closeAll,
+    open: (options) =>
+      Effect.gen(function* () {
+        const normalized = yield* normalizeHostOptions(pathService, options)
+        const daemon = yield* acquireDaemon(normalized)
+        const opened = yield* Effect.acquireRelease(daemon.openVm(), ({ vmId }) =>
+          daemon.closeVm(vmId).pipe(Effect.timeout(vmCloseTimeout), Effect.ignore),
+        )
+        return {
+          exec: (params) => daemon.exec(opened.vmId, params),
+          restoreMs: opened.restoreMs,
+          vmId: opened.vmId,
+        }
+      }),
+    prepare: (options) =>
+      normalizeHostOptions(pathService, options).pipe(Effect.flatMap((normalized) => runPrepare(spawner, normalized))),
+  }
+})
+
+export const UnkernelHostLayer: Layer.Layer<UnkernelHost, never, ChildProcessSpawner.ChildProcessSpawner | Path.Path> =
+  Layer.effect(UnkernelHost, makeUnkernelHost)
+
+export const UnkernelHostLive: Layer.Layer<UnkernelHost | NodeServices.NodeServices> = UnkernelHostLayer.pipe(
+  // oxlint-disable-next-line rules/no-effect-provide -- Live composition root wiring NodeServices into UnkernelHostLayer.
+  Layer.provideMerge(NodeServices.layer),
+)

@@ -6,12 +6,12 @@ Use Caseyard for VM cloning, command, and file operations.
 
 ## Choose an implementation
 
-| Language   | Usage and API                                                                                   | Test framework |
-| ---------- | ----------------------------------------------------------------------------------------------- | -------------- |
-| Go         | [Usage](./go/README.md#usage) · [API](./go/README.md#api)                                       | `testing`      |
-| Haskell    | [Usage](./haskell/README.md#use-the-library) · [API](./haskell/README.md#values-and-operations) | Hspec          |
-| TypeScript | [Usage](./typescript/README.md#usage) · [API](./typescript/README.md#values-and-operations)     | Vitest         |
-| Rust       | [Usage and API](./rust/README.md#public-api)                                                    | Tokio tests    |
+| Language   | Usage and API                                                                                   | Test framework   |
+| ---------- | ----------------------------------------------------------------------------------------------- | ---------------- |
+| Go         | [Usage](./go/README.md#usage) · [API](./go/README.md#api)                                       | `testing`        |
+| Haskell    | [Usage](./haskell/README.md#use-the-library) · [API](./haskell/README.md#values-and-operations) | Hspec            |
+| TypeScript | [Usage](./typescript/README.md#usage) · [API](./typescript/README.md#values-and-operations)     | `@effect/vitest` |
+| Rust       | [Usage and API](./rust/README.md#public-api)                                                    | Tokio tests      |
 
 ## Prerequisites and setup
 

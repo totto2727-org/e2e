@@ -1,213 +1,150 @@
-// oxlint-disable-next-line rules/no-node-imports -- Guest file paths always use POSIX basename/dirname.
-import nodePath from 'node:path'
-// oxlint-disable-next-line rules/no-node-imports -- Streaming tar archives from guest stdout requires node:stream.
-import { Readable } from 'node:stream'
-// oxlint-disable-next-line rules/no-node-imports -- Buffering tar-stream packs into stdin requires node:stream/consumers.
-import { buffer } from 'node:stream/consumers'
+import type { NodeServices } from '@effect/platform-node'
+import { Effect, Layer, Predicate } from 'effect'
+import type { Duration, Scope } from 'effect'
 
-import { Predicate, String } from 'effect'
-import tar from 'tar-stream'
+import { Environment, makeGuestEnvironment, parseFileLocation, prepareCommand } from './environment.ts'
+import type { Command, EnvironmentService, GuestBackend, Result } from './environment.ts'
+import { ExecutionError } from './errors/execution-error.ts'
+import { UnkernelError } from './errors/unkernel-error.ts'
+import type { ValidationError } from './errors/validation-error.ts'
+import { decodeSingleFileTar, encodeSingleFileTar } from './tar.ts'
+import { UnkernelHost, UnkernelHostLive } from './unkernel-host.ts'
+import type { HostVmSession, PreparedUnkernelImage, UnkernelOptions } from './unkernel-host.ts'
 
-import { GuestEnvironment, pathValue, prepareCommand } from './environment.ts'
-import type { Command, Environment, Result } from './environment.ts'
-import { scopeResult } from './errors.ts'
-import type { ScopeOutcome } from './errors.ts'
-import { ExecutionError } from './execution-error.ts'
-import { readArchiveFile } from './file-archive.ts'
-import { budget } from './scope.ts'
-import { UnkernelError } from './unkernel-error.ts'
-import { acquireHostClient, closeAllHostClients, normalizeHostOptions, runPrepareHost } from './unkernel-host.ts'
-import type { PreparedUnkernelImage, UnkernelHostClient, UnkernelHostOptions } from './unkernel-host.ts'
+export { UnkernelHost, UnkernelHostLayer, UnkernelHostLive } from './unkernel-host.ts'
+export type {
+  HostExecParams,
+  HostExecResult,
+  HostVmSession,
+  PreparedUnkernelImage,
+  UnkernelHostService,
+  UnkernelOptions,
+} from './unkernel-host.ts'
 
-export { UnkernelError } from './unkernel-error.ts'
-export { DeadlineError } from './scope.ts'
-export type { PreparedUnkernelImage } from './unkernel-host.ts'
-
-export interface UnkernelOptions extends UnkernelHostOptions {
-  signal?: AbortSignal
-}
-
-const environmentTimeoutMs = 60_000
+const commandTimeout = '60 seconds'
+const commandTimeoutMs = 60_000
+const cleanupTimeout = '30 seconds'
 const cleanupTimeoutMs = 30_000
 const successfulExitCode = 0
+const textDecoder = new TextDecoder()
 
-const fileLocation = (path: string): { directory: string; name: string } => {
-  pathValue(path)
-  const name = nodePath.posix.basename(path)
-  if (!name || name === '.' || name === '..' || path.endsWith('/')) {
-    // oxlint-disable-next-line rules/require-tagged-error -- File APIs reject non-file paths with TypeError.
-    throw new TypeError('Expected a file path')
-  }
-  return { directory: nodePath.posix.dirname(path), name }
-}
-
-class UnkernelEnvironment extends GuestEnvironment {
-  private host: UnkernelHostClient
-  private vmId: string
-
-  public constructor(host: UnkernelHostClient, vmId: string, signal: AbortSignal) {
-    super(signal, (message) => new UnkernelError(message))
-    this.host = host
-    this.vmId = vmId
-  }
-
-  protected async execute(command: Command, signal: AbortSignal): Promise<Result> {
-    const { args, env } = prepareCommand(command)
-    if (Predicate.isString(command.workingDir) && String.isEmpty(command.workingDir)) {
-      // oxlint-disable-next-line rules/require-tagged-error -- Public command validation rejects empty workingDir with TypeError.
-      throw new TypeError('Working directory must not be empty')
-    }
-    try {
-      signal.throwIfAborted()
-      const result = await this.host.exec(
-        this.vmId,
-        {
-          args,
-          ...(Predicate.isString(command.workingDir) ? { cwd: command.workingDir } : undefined),
-          env,
-          timeoutMs: environmentTimeoutMs,
-        },
-        signal,
-      )
-      const stdout = result.stdout.toString('utf8')
-      const stderr = result.stderr.toString('utf8')
-      if (Predicate.isNullish(result.exitCode)) {
-        throw new ExecutionError(
-          { stderr, stdout },
-          new UnkernelError(`Guest process ended by signal ${globalThis.String(result.signal)}`),
+const makeVmBackend = (session: HostVmSession): GuestBackend => {
+  const executeWithTimeout = (
+    command: Command,
+    timeout: Duration.Input,
+    timeoutMs: number,
+  ): Effect.Effect<Result, ExecutionError | ValidationError> =>
+    Effect.gen(function* () {
+      const prepared = yield* prepareCommand(command)
+      const result = yield* session
+        .exec({
+          args: prepared.args,
+          ...(Predicate.isString(prepared.workingDir) ? { cwd: prepared.workingDir } : undefined),
+          env: prepared.env,
+          timeoutMs,
+        })
+        .pipe(
+          Effect.timeout(timeout),
+          Effect.mapError((cause) => new ExecutionError({ cause, stderr: '', stdout: '' })),
         )
+      const stdout = textDecoder.decode(result.stdout)
+      const stderr = textDecoder.decode(result.stderr)
+      if (Predicate.isNullish(result.exitCode)) {
+        return yield* new ExecutionError({
+          cause: new UnkernelError({ message: `Guest process ended by signal ${String(result.signal)}` }),
+          stderr,
+          stdout,
+        })
       }
       return { exitCode: result.exitCode, stderr, stdout }
-    } catch (error) {
-      if (error instanceof ExecutionError) {
-        throw error
-      }
-      throw new ExecutionError({ stderr: '', stdout: '' }, signal.aborted ? signal.reason : error)
-    }
-  }
-
-  protected async write(filePath: string, bytes: Uint8Array, mode: number): Promise<void> {
-    const { directory, name } = fileLocation(filePath)
-    await this.assertWritablePath(filePath)
-    const archive = tar.pack()
-    archive.entry({ mode, name, type: 'file' }, Buffer.from(bytes))
-    archive.finalize()
-    const input = await buffer(archive)
-    const result = await this.host
-      .exec(
-        this.vmId,
-        {
-          args: ['tar', '-x', '-p', '--no-same-owner', '-f', '-', '-C', directory],
-          stdin: input,
-          timeoutMs: environmentTimeoutMs,
-        },
-        this.signal,
-      )
-      .catch((error: unknown) => {
-        throw this.signal.aborted ? this.signal.reason : error
-      })
-    if (result.exitCode !== successfulExitCode) {
-      throw new UnkernelError(`Guest file write failed: ${result.stderr.toString('utf8')}`)
-    }
-  }
-
-  public async readFile(path: string): Promise<Buffer> {
-    const { directory, name } = fileLocation(path)
-    this.signal.throwIfAborted()
-    const result = await this.host
-      .exec(
-        this.vmId,
-        {
-          args: ['tar', '-c', '--no-recursion', '-f', '-', '-C', directory, '--', name],
-          timeoutMs: environmentTimeoutMs,
-        },
-        this.signal,
-      )
-      .catch((error: unknown) => {
-        throw this.signal.aborted ? this.signal.reason : error
-      })
-    if (result.exitCode !== successfulExitCode) {
-      throw new UnkernelError(`Guest file read failed: ${result.stderr.toString('utf8')}`)
-    }
-    return readArchiveFile(Readable.from([result.stdout]), this.signal, {
-      invalidMessage: 'Expected one regular file in guest archive',
-      makeError: (message) => new UnkernelError(message),
     })
+
+  return {
+    execute: (command) => executeWithTimeout(command, commandTimeout, commandTimeoutMs),
+    executeCleanup: (command) => executeWithTimeout(command, cleanupTimeout, cleanupTimeoutMs),
+    readRaw: (filePath) =>
+      Effect.gen(function* () {
+        const { directory, name } = yield* parseFileLocation(filePath)
+        const result = yield* session
+          .exec({
+            args: ['tar', '-c', '--no-recursion', '-f', '-', '-C', directory, '--', name],
+            timeoutMs: commandTimeoutMs,
+          })
+          .pipe(
+            Effect.timeout(commandTimeout),
+            Effect.mapError((cause) =>
+              cause instanceof UnkernelError ? cause : new UnkernelError({ message: 'Guest file read timed out' }),
+            ),
+          )
+        if (result.exitCode !== successfulExitCode) {
+          return yield* new UnkernelError({
+            message: `Guest file read failed: ${textDecoder.decode(result.stderr)}`,
+          })
+        }
+        return yield* decodeSingleFileTar(result.stdout)
+      }),
+    writeRaw: (filePath, bytes, mode) =>
+      Effect.gen(function* () {
+        const { directory, name } = yield* parseFileLocation(filePath)
+        const archive = encodeSingleFileTar(name, bytes, mode)
+        const result = yield* session
+          .exec({
+            args: ['tar', '-x', '-p', '--no-same-owner', '-f', '-', '-C', directory],
+            stdin: archive,
+            timeoutMs: commandTimeoutMs,
+          })
+          .pipe(
+            Effect.timeout(commandTimeout),
+            Effect.mapError((cause) =>
+              cause instanceof UnkernelError ? cause : new UnkernelError({ message: 'Guest file write timed out' }),
+            ),
+          )
+        if (result.exitCode !== successfulExitCode) {
+          yield* new UnkernelError({
+            message: `Guest file write failed: ${textDecoder.decode(result.stderr)}`,
+          })
+        }
+      }),
   }
 }
 
-/**
- * Build or reuse the cached NixOS EROFS image and warmed-up `.ukram` live RAM snapshot.
- *
- * Defaults to the pinned `totto2727-org/unkernel-nixos` `nixos-kw-init-slim` image.
- *
- * @param {UnkernelOptions} [options] Optional image source (`flakeRef`, `flakeDir`, or `distroFile`), cache directory, and VM parameters.
- * @returns {Promise<PreparedUnkernelImage>} Cache hashes, artifact paths, and hit flags.
- */
-export const prepareImage = async (options?: UnkernelOptions): Promise<PreparedUnkernelImage> => {
-  const normalized = normalizeHostOptions(options)
-  return runPrepareHost(normalized, options?.signal)
-}
-
-/**
- * Shut down all pooled `caseyard-host-driver-unkernel` host daemons started by this process.
- */
-export const closeHosts = async (): Promise<void> => {
-  await closeAllHostClients()
-}
-
-interface UnkernelScope<T> extends ScopeOutcome<T> {
-  host?: UnkernelHostClient
-  vmId?: string
-}
-
-const closeScopeVm = async <T>(lifecycle: UnkernelScope<T>): Promise<void> => {
-  if (!lifecycle.host || !Predicate.isString(lifecycle.vmId)) {
-    return
-  }
-  const cleanup = budget(cleanupTimeoutMs)
-  try {
-    await lifecycle.host.closeVm(lifecycle.vmId, cleanup.signal)
-  } catch (error) {
-    lifecycle.errors.push(error)
-  } finally {
-    cleanup.close()
-  }
-}
-
-/**
- * Run caller-owned test code in a fresh Linux guest cloned from a cached `unkernel-rs`
- * live RAM snapshot (`.ukram`) built from a NixOS EROFS image.
- *
- * Defaults to the pinned `totto2727-org/unkernel-nixos` `nixos-kw-init-slim` image.
- * Commands and file transfers default to the non-root `user` account in `/home/user`
- * with passwordless `sudo` available when privileged actions are needed.
- *
- * @param {(environment: Environment) => Promise<T>} action Callback that uses the cloned guest.
- * @param {UnkernelOptions} [options] Optional image source (`flakeRef`, `flakeDir`, or `distroFile`), cache settings, VM parameters, and cancellation signal.
- * @returns {Promise<T>} Callback result after VM teardown.
- */
-export const withEnvironment = async <T>(
-  action: (environment: Environment) => Promise<T>,
+export const prepareImage = (
   options?: UnkernelOptions,
-): Promise<T> => {
-  const normalized = normalizeHostOptions(options)
-  const execution = budget(environmentTimeoutMs, options?.signal)
-  const lifecycle: UnkernelScope<T> = { errors: [] }
-  try {
-    execution.signal.throwIfAborted()
-    const host = await acquireHostClient(normalized, execution.signal)
-    lifecycle.host = host
-    const { vmId } = await host.open(execution.signal)
-    lifecycle.vmId = vmId
-    const environment = new UnkernelEnvironment(host, vmId, execution.signal)
-    lifecycle.result = { value: await action(environment) }
-    execution.signal.throwIfAborted()
-  } catch (error) {
-    lifecycle.errors.push(error)
-  } finally {
-    execution.close()
-    await closeScopeVm(lifecycle)
-  }
-  return scopeResult(lifecycle, 'Environment and cleanup failed', 'Environment completed without a callback result')
-}
+): Effect.Effect<PreparedUnkernelImage, UnkernelError | ValidationError, UnkernelHost> =>
+  Effect.gen(function* () {
+    const host = yield* UnkernelHost
+    return yield* host.prepare(options)
+  })
+
+export const closeHosts: Effect.Effect<void, never, UnkernelHost> = Effect.gen(function* () {
+  const host = yield* UnkernelHost
+  yield* host.closeAll()
+})
+
+export const makeEnvironment = (
+  options?: UnkernelOptions,
+): Effect.Effect<EnvironmentService, UnkernelError | ValidationError, Scope.Scope | UnkernelHost> =>
+  Effect.gen(function* () {
+    const host = yield* UnkernelHost
+    const session = yield* host.open(options)
+    return yield* makeGuestEnvironment(makeVmBackend(session))
+  })
+
+export const withEnvironment = <A, E, R>(
+  action: (environment: EnvironmentService) => Effect.Effect<A, E, R>,
+  options?: UnkernelOptions,
+): Effect.Effect<A, E | UnkernelError | ValidationError, Exclude<R, Scope.Scope> | UnkernelHost> =>
+  Effect.scoped(makeEnvironment(options).pipe(Effect.flatMap(action)))
+
+export const environmentLayer = (
+  options?: UnkernelOptions,
+): Layer.Layer<Environment, UnkernelError | ValidationError, UnkernelHost> =>
+  Layer.effect(Environment, makeEnvironment(options))
+
+export const environmentLayerLive = (
+  options?: UnkernelOptions,
+): Layer.Layer<Environment | UnkernelHost | NodeServices.NodeServices, UnkernelError | ValidationError> =>
+  environmentLayer(options).pipe(
+    // oxlint-disable-next-line rules/no-effect-provide -- Live composition root wiring UnkernelHostLive into environmentLayer.
+    Layer.provideMerge(UnkernelHostLive),
+  )

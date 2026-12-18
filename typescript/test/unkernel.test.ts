@@ -1,245 +1,242 @@
-// oxlint-disable-next-line rules/no-node-imports -- Acceptance tests manage a temporary cache directory and read the compiled static driver.
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-// oxlint-disable-next-line rules/no-node-imports -- Acceptance tests create an isolated temporary cache directory under os.tmpdir().
-import { tmpdir } from 'node:os'
-// oxlint-disable-next-line rules/no-node-imports -- Acceptance tests resolve fixture and cache paths.
-import nodePath from 'node:path'
-
-import { afterAll, describe, expect, test } from '@effect/vitest'
+import { expect, layer } from '@effect/vitest'
 import {
-  ExecutionError,
-  closeHosts,
+  UnkernelError,
+  UnkernelHostLive,
   installDriver,
+  makeEnvironment,
+  makeTerminal,
   prepareImage,
   withEnvironment,
-  withTerminal,
 } from '@totto2727/caseyard'
+import { Effect, Exit, Fiber, FileSystem, Path, Schedule } from 'effect'
 
 const empty = { exitCode: 0, stderr: '', stdout: '' }
-const hostBinary = nodePath.resolve(import.meta.dirname, '../../unkernel/target/release/caseyard-host-driver-unkernel')
 const driverArch = process.arch === 'arm64' ? 'aarch64' : 'amd64'
-const baseOptions = { hostBinary }
-const cancellationBudgetMs = 5000
-const pollTimeoutMs = 10_000
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
 
-describe('unkernel-rs hash cache', () => {
-  test('reuses hash-cached EROFS and live RAM snapshot across repeated preparations', async ({ signal }) => {
-    const cacheDir = await mkdtemp(nodePath.join(tmpdir(), 'caseyard-unkernel-cache-'))
-    try {
-      const first = await prepareImage({ ...baseOptions, cacheDir, signal })
+const resolveHostBinary = Effect.gen(function* () {
+  const path = yield* Path.Path
+  return path.resolve(import.meta.dirname, '../../unkernel/target/release/caseyard-host-driver-unkernel')
+})
+
+const readGuestDriver = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const driverPath = path.resolve(import.meta.dirname, `../../go/target/caseyard-guest-driver-linux-${driverArch}`)
+  return yield* fs.readFile(driverPath)
+})
+
+layer(UnkernelHostLive, { excludeTestServices: true })('unkernel-rs hash cache and user execution', (it) => {
+  it.effect('reuses hash-cached EROFS and live RAM snapshot across repeated preparations', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const hostBinary = yield* resolveHostBinary
+      const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: 'caseyard-unkernel-cache-' })
+      const first = yield* prepareImage({ cacheDir, hostBinary })
+      const second = yield* prepareImage({ cacheDir, hostBinary })
+
       expect(first).toMatchObject({ erofsCacheHit: false, snapshotCacheHit: false })
       expect(first.erofsHash).toMatch(/^[0-9a-f]{64}$/u)
-
-      const second = await prepareImage({ ...baseOptions, cacheDir, signal })
       expect(second).toMatchObject({
         erofsCacheHit: true,
         erofsHash: first.erofsHash,
         snapshotCacheHit: true,
         snapshotHash: first.snapshotHash,
       })
-    } finally {
-      await rm(cacheDir, { force: true, recursive: true })
-    }
-  })
-})
+    }),
+  )
 
-describe('unkernel-rs user-based execution and isolation', () => {
-  afterAll(async () => {
-    await closeHosts()
-  })
+  it.effect('defaults to non-root user in /home/user with passwordless sudo and preserves argv/env/streams', () =>
+    Effect.gen(function* () {
+      const hostBinary = yield* resolveHostBinary
+      const env = yield* makeEnvironment({ hostBinary })
+      const identity = yield* Effect.all(
+        [
+          env.run({ args: ['id', '-un'] }),
+          env.run({ args: ['pwd', '-P'] }),
+          env.run({ args: ['sudo', '-n', 'id', '-u'] }),
+        ],
+        { concurrency: 'unbounded' },
+      )
+      const nixVersion = yield* env.run({ args: ['nix', '--version'] })
+      const workingDir = '/home/user/caseyard work'
+      const mkdir = yield* env.run({ args: ['mkdir', workingDir] })
+      const quoted = yield* env.run({
+        args: [
+          'sh',
+          '-c',
+          String.raw`pwd -P; printf "%s|<%s>|<%s>\n" "$CASEYARD_MODE" "$1" "$2"; printf "diagnostic\n" >&2; exit 7`,
+          'caseyard',
+          '',
+          '$HOME; literal argument',
+        ],
+        env: ['CASEYARD_MODE=ignored', 'CASEYARD_MODE=guest=value'],
+        workingDir,
+      })
 
-  test('defaults to non-root user in /home/user with passwordless sudo and preserves argv/env/streams', async ({
-    signal,
-  }) => {
-    expect.hasAssertions()
-    await withEnvironment(
-      async (env) => {
-        await expect(
-          Promise.all([
-            env.run({ args: ['id', '-un'] }),
-            env.run({ args: ['pwd', '-P'] }),
-            env.run({ args: ['sudo', '-n', 'id', '-u'] }),
-          ]),
-        ).resolves.toStrictEqual([
-          { ...empty, stdout: 'user\n' },
-          { ...empty, stdout: '/home/user\n' },
-          { ...empty, stdout: '0\n' },
-        ])
-        const nixVersion = await env.run({ args: ['nix', '--version'] })
-        expect(nixVersion).toMatchObject({ exitCode: 0, stderr: '' })
-        expect(nixVersion.stdout).toMatch(/^nix \(Nix\) /u)
+      expect(identity).toStrictEqual([
+        { ...empty, stdout: 'user\n' },
+        { ...empty, stdout: '/home/user\n' },
+        { ...empty, stdout: '0\n' },
+      ])
+      expect(nixVersion.stdout).toMatch(/^nix \(Nix\) /u)
+      expect(mkdir).toStrictEqual(empty)
+      expect(quoted).toStrictEqual({
+        exitCode: 7,
+        stderr: 'diagnostic\n',
+        stdout: `${workingDir}\nguest=value|<>|<$HOME; literal argument>\n`,
+      })
+    }),
+  )
 
-        const workingDir = '/home/user/caseyard work'
-        await expect(env.run({ args: ['mkdir', workingDir] })).resolves.toStrictEqual(empty)
-        await expect(
-          env.run({
-            args: [
-              'sh',
-              '-c',
-              String.raw`pwd -P; printf "%s|<%s>|<%s>\n" "$CASEYARD_MODE" "$1" "$2"; printf "diagnostic\n" >&2; exit 7`,
-              'caseyard',
-              '',
-              '$HOME; literal argument',
-            ],
-            env: ['CASEYARD_MODE=ignored', 'CASEYARD_MODE=guest=value'],
-            workingDir,
+  it.effect('preserves exact file bytes, mode 0644, user ownership, and clean isolation across cloned VMs', () =>
+    Effect.gen(function* () {
+      const hostBinary = yield* resolveHostBinary
+      const directory = '/home/user/caseyard state'
+      const file = `${directory}/binary file`
+      const bytes = new Uint8Array([0, 255, 10, 13, 1])
+
+      const firstObserved = yield* withEnvironment(
+        (env) =>
+          Effect.gen(function* () {
+            const mkdir = yield* env.run({ args: ['mkdir', directory] })
+            yield* env.writeFile(file, bytes)
+            const content = yield* env.readFile(file)
+            const stat = yield* env.run({ args: ['stat', '-c', '%a %U', file] })
+            return { content, mkdir, stat }
           }),
-        ).resolves.toStrictEqual({
-          exitCode: 7,
-          stderr: 'diagnostic\n',
-          stdout: `${workingDir}\nguest=value|<>|<$HOME; literal argument>\n`,
-        })
-      },
-      { ...baseOptions, signal },
-    )
-  })
+        { hostBinary },
+      )
+      const secondKind = yield* withEnvironment((env) => env.pathKind(directory), { hostBinary })
 
-  test('preserves exact file bytes, mode 0644, user ownership, and clean isolation across cloned VMs', async ({
-    signal,
-  }) => {
-    expect.hasAssertions()
-    const directory = '/home/user/caseyard state'
-    const file = `${directory}/binary file`
-    const bytes = Buffer.from([0, 255, 10, 13, 1])
-
-    const closed = await withEnvironment(
-      async (env) => {
-        await expect(env.run({ args: ['mkdir', directory] })).resolves.toStrictEqual(empty)
-        await env.writeFile(file, bytes)
-        await expect(env.readFile(file)).resolves.toStrictEqual(bytes)
-        await expect(env.run({ args: ['stat', '-c', '%a %U', file] })).resolves.toStrictEqual({
-          ...empty,
-          stdout: '644 user\n',
-        })
-        return env.signal
-      },
-      { ...baseOptions, signal },
-    )
-    expect(closed.aborted).toBe(true)
-
-    await withEnvironment(
-      async (env) => {
-        await expect(env.pathKind(directory)).resolves.toBe('missing')
-      },
-      { ...baseOptions, signal },
-    )
-  })
+      expect(firstObserved).toStrictEqual({
+        content: bytes,
+        mkdir: empty,
+        stat: { ...empty, stdout: '644 user\n' },
+      })
+      expect(secondKind).toBe('missing')
+    }),
+  )
 })
 
-describe('unkernel-rs physical paths and symlinks', () => {
-  afterAll(async () => {
-    await closeHosts()
-  })
+layer(UnkernelHostLive, { excludeTestServices: true })('unkernel-rs paths, static driver, and cancellation', (it) => {
+  it.effect('classifies physical paths, reads literal symlinks, and rejects non-regular reads', () =>
+    Effect.gen(function* () {
+      const hostBinary = yield* resolveHostBinary
+      const env = yield* makeEnvironment({ hostBinary })
+      const directory = '/home/user/caseyard paths'
+      const file = `${directory}/regular`
+      const link = `${directory}/link`
+      const dangling = `${directory}/dangling`
+      const missing = `${directory}/missing`
+      const fifo = `${directory}/fifo`
+      const bytes = new Uint8Array([1, 2, 3])
 
-  test('classifies physical paths, reads literal symlinks, and rejects non-regular reads', async ({ signal }) => {
-    expect.hasAssertions()
-    const directory = '/home/user/caseyard paths'
-    const file = `${directory}/regular`
-    const link = `${directory}/link`
-    const dangling = `${directory}/dangling`
-    const missing = `${directory}/missing`
-    const fifo = `${directory}/fifo`
-    const bytes = Buffer.from([1, 2, 3])
+      yield* env.run({ args: ['mkdir', directory] })
+      yield* env.writeFile(file, bytes)
+      yield* env.run({ args: ['ln', '-s', 'regular', link] })
+      yield* env.run({ args: ['ln', '-s', 'missing', dangling] })
+      yield* env.run({ args: ['mkfifo', fifo] })
 
-    await withEnvironment(
-      async (env) => {
-        await env.run({ args: ['mkdir', directory] })
-        await env.writeFile(file, bytes)
-        await env.run({ args: ['ln', '-s', 'regular', link] })
-        await env.run({ args: ['ln', '-s', 'missing', dangling] })
-        await env.run({ args: ['mkfifo', fifo] })
-        expect([
-          await env.pathKind(directory),
-          await env.pathKind(file),
-          await env.pathKind(link),
-          await env.pathKind(dangling),
-          await env.pathKind(missing),
-          await env.pathKind(fifo),
-        ]).toStrictEqual(['directory', 'file', 'symlink', 'symlink', 'missing', 'other'])
-        expect([await env.readSymlink(link), await env.readSymlink(dangling)]).toStrictEqual(['regular', 'missing'])
-        await expect(env.readFile(link)).rejects.toThrow('Expected one regular file')
-        await expect(env.readFile(fifo)).rejects.toThrow('Expected one regular file')
-        await expect(env.writeFile(`${missing}/file`, bytes)).rejects.toThrow('Parent directory does not exist')
-      },
-      { ...baseOptions, signal },
-    )
-  })
+      const kinds = yield* Effect.all([
+        env.pathKind(directory),
+        env.pathKind(file),
+        env.pathKind(link),
+        env.pathKind(dangling),
+        env.pathKind(missing),
+        env.pathKind(fifo),
+      ])
+      const links = yield* Effect.all([env.readSymlink(link), env.readSymlink(dangling)])
+      const [linkReadErr, fifoReadErr, missingParentErr] = yield* Effect.all([
+        Effect.flip(env.readFile(link)),
+        Effect.flip(env.readFile(fifo)),
+        Effect.flip(env.writeFile(`${missing}/file`, bytes)),
+      ])
+
+      expect(kinds).toStrictEqual(['directory', 'file', 'symlink', 'symlink', 'missing', 'other'])
+      expect(links).toStrictEqual(['regular', 'missing'])
+      expect([
+        linkReadErr instanceof UnkernelError && linkReadErr.message.includes('Expected one regular file'),
+        fifoReadErr instanceof UnkernelError,
+        missingParentErr instanceof UnkernelError &&
+          missingParentErr.message.includes('Parent directory does not exist'),
+      ]).toStrictEqual([true, true, true])
+    }),
+  )
 })
 
-describe('unkernel-rs static driver and cancellation', () => {
-  afterAll(async () => {
-    await closeHosts()
-  })
+layer(UnkernelHostLive, { excludeTestServices: true })('unkernel-rs static driver and cancellation', (it) => {
+  it.effect('installs the static guest driver for snapshots and interactive terminal sessions', () =>
+    Effect.gen(function* () {
+      const hostBinary = yield* resolveHostBinary
+      const driverBytes = yield* readGuestDriver
+      const env = yield* makeEnvironment({ hostBinary })
+      yield* installDriver(env, driverBytes)
 
-  test('installs the static driver for snapshots and interactive terminal sessions', async ({ signal }) => {
-    expect.hasAssertions()
-    await withEnvironment(
-      async (env) => {
-        await installDriver(
-          env,
-          await readFile(new URL(`../../go/target/caseyard-guest-driver-linux-${driverArch}`, import.meta.url)),
-        )
-        const file = '/home/user/caseyard-binary'
-        const link = '/home/user/caseyard-link'
-        const bytes = Buffer.from([0, 255, 13, 10])
-        await env.writeFile(file, bytes)
-        await env.run({ args: ['ln', '-s', './caseyard-binary', link] })
-        const snap = await env.snapshot([link, file])
-        expect(snap.entries).toStrictEqual([
-          { path: file, state: { bytes, kind: 'file' } },
-          { path: link, state: { kind: 'symlink', target: Buffer.from('./caseyard-binary') } },
-        ])
-        await withTerminal(
-          env,
-          {
-            args: [
-              'sh',
-              '-c',
-              String.raw`stty -echo < /dev/tty && printf ready >&2 && IFS= read -r line && printf '<%s>\000\377' "$line"`,
-            ],
-          },
-          { columns: 120, rows: 40 },
-          async (terminal) => {
-            const ready = await terminal.expect('terminal', Buffer.from('ready'))
-            expect(ready.status).toStrictEqual({ kind: 'running' })
-            await terminal.send(Buffer.from('guest input\n'))
-            const done = await terminal.wait()
-            expect(done).toMatchObject({
-              status: { code: 0, kind: 'exited' },
-              stdout: Buffer.concat([Buffer.from('<guest input>'), Buffer.from([0, 255])]),
-              terminal: Buffer.from('ready'),
-            })
-          },
-        )
-      },
-      { ...baseOptions, signal },
-    )
-  })
+      const file = '/home/user/caseyard-binary'
+      const link = '/home/user/caseyard-link'
+      const bytes = new Uint8Array([0, 255, 13, 10])
+      yield* env.writeFile(file, bytes)
+      yield* env.run({ args: ['ln', '-s', './caseyard-binary', link] })
 
-  test('promptly cancels a running CPU-bound guest command', async ({ signal }) => {
-    expect.hasAssertions()
-    const controller = new AbortController()
-    // oxlint-disable-next-line rules/require-tagged-error -- Test asserts the exact native cancellation reason is preserved.
-    const reason = new Error('cancel guest')
-    const timing = { cancelledAt: Number.NaN, command: undefined as Promise<unknown> | undefined }
-    await expect(
-      withEnvironment(
-        async (env) => {
-          const marker = '/home/user/caseyard-running'
-          timing.command = env
-            .run({ args: ['sh', '-c', 'touch "$1" && while :; do :; done', 'caseyard', marker] })
-            .catch((error: unknown) => error)
-          await expect.poll(async () => env.pathKind(marker), { timeout: pollTimeoutMs }).toBe('file')
-          timing.cancelledAt = performance.now()
-          controller.abort(reason)
-          await timing.command
+      const snap = yield* env.snapshot([link, file])
+      const terminal = yield* makeTerminal(
+        env,
+        {
+          args: [
+            'sh',
+            '-c',
+            String.raw`stty -echo < /dev/tty && printf ready >&2 && IFS= read -r line && printf '<%s>\000\377' "$line"`,
+          ],
         },
-        { ...baseOptions, signal: AbortSignal.any([signal, controller.signal]) },
-      ),
-    ).rejects.toBe(reason)
-    expect(performance.now() - timing.cancelledAt).toBeLessThan(cancellationBudgetMs)
-    const error = await timing.command
-    expect(error).toBeInstanceOf(ExecutionError)
-    expect(error).toMatchObject({ cause: reason })
-  })
+        { columns: 120, rows: 40 },
+      )
+      const ready = yield* terminal.expect('terminal', textEncoder.encode('ready'))
+      yield* terminal.send(textEncoder.encode('guest input\n'))
+      const done = yield* terminal.wait()
+
+      expect(snap.entries).toStrictEqual([
+        { path: file, state: { bytes, kind: 'file' } },
+        { path: link, state: { kind: 'symlink', target: textEncoder.encode('./caseyard-binary') } },
+      ])
+      expect(ready.status).toStrictEqual({ kind: 'running' })
+      expect({
+        status: done.status,
+        stdout: done.stdout,
+        terminal: textDecoder.decode(done.terminal),
+      }).toStrictEqual({
+        status: { code: 0, kind: 'exited' },
+        stdout: new Uint8Array([...textEncoder.encode('<guest input>'), 0, 255]),
+        terminal: 'ready',
+      })
+    }),
+  )
+
+  it.effect('promptly cancels a running CPU-bound guest command via Fiber interruption', () =>
+    Effect.gen(function* () {
+      const hostBinary = yield* resolveHostBinary
+      const env = yield* makeEnvironment({ hostBinary })
+      const marker = '/home/user/caseyard-running'
+
+      const runningFiber = yield* Effect.forkChild(
+        env.run({ args: ['sh', '-c', 'touch "$1" && while :; do :; done', 'caseyard', marker] }),
+      )
+
+      yield* env.pathKind(marker).pipe(
+        Effect.filterOrFail(
+          (kind) => kind === 'file',
+          () => new UnkernelError({ message: 'marker not yet created' }),
+        ),
+        Effect.retry({ schedule: Schedule.spaced('50 millis'), times: 200 }),
+      )
+
+      const startedCancel = performance.now()
+      yield* Fiber.interrupt(runningFiber)
+      const exit = yield* Fiber.await(runningFiber)
+      const elapsedMs = performance.now() - startedCancel
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(elapsedMs).toBeLessThan(5000)
+    }),
+  )
 })

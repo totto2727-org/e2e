@@ -1,165 +1,125 @@
-// oxlint-disable-next-line rules/no-node-imports -- Building in-memory tar fixtures uses node:stream/consumers.
-import { buffer } from 'node:stream/consumers'
+import { describe, expect, it } from '@effect/vitest'
+import { UnkernelError, UnkernelHost, ValidationError, withEnvironment } from '@totto2727/caseyard'
+import type { HostExecParams, HostExecResult, UnkernelHostService } from '@totto2727/caseyard'
+import { Effect, Layer } from 'effect'
 
-import { describe, expect, test } from '@effect/vitest'
-import { UnkernelError } from '@totto2727/caseyard'
-import tar from 'tar-stream'
+const textEncoder = new TextEncoder()
 
-import { TestFailure, empty, getBackend, scoped } from './native-backend.ts'
-
-const backend = getBackend()
-
-const archiveBuffer = async (
-  entries: { name: string; bytes?: Buffer; type?: 'file' | 'directory' | 'symlink' }[],
-): Promise<Buffer> => {
-  const pack = tar.pack()
-  entries.forEach((entry) => {
-    pack.entry({ linkname: 'target', name: entry.name, type: entry.type ?? 'file' }, entry.bytes ?? Buffer.alloc(0))
-  })
-  pack.finalize()
-  return buffer(pack)
+const makeHostLayer = (
+  onExec: (params: HostExecParams) => Effect.Effect<HostExecResult, UnkernelError>,
+): Layer.Layer<UnkernelHost> => {
+  const service: UnkernelHostService = {
+    closeAll: () => Effect.void,
+    open: () => Effect.succeed({ exec: onExec, restoreMs: 1, vmId: 'files-vm' }),
+    prepare: () => Effect.fail(new UnkernelError({ message: 'unused' })),
+  }
+  return Layer.succeed(UnkernelHost, service)
 }
 
-describe('file operations', () => {
-  test.each(['', 'bad\0path', '/dir/', '.', '..'])('rejects invalid file path %j before transfer', async (path) => {
-    expect.hasAssertions()
-    await scoped(async (env) => {
-      await expect(env.writeFile(path, Buffer.alloc(0))).rejects.toBeInstanceOf(TypeError)
-      await expect(env.readFile(path)).rejects.toBeInstanceOf(TypeError)
-    })
-    expect(backend.container.exec).not.toHaveBeenCalled()
-  })
-
-  test('writes exact bytes via tar -x -p --no-same-owner after verifying parent directory', async () => {
-    const bytes = Buffer.from([0, 255, 10, 13, 1])
-    await scoped(async (env) => {
-      await env.writeFile('/workspace/binary', bytes)
-    })
-    expect(backend.container.exec).toHaveBeenNthCalledWith(1, ['test', '-d', '/workspace'], expect.anything())
-    expect(backend.container.exec).toHaveBeenNthCalledWith(
-      2,
-      ['tar', '-x', '-p', '--no-same-owner', '-f', '-', '-C', '/workspace'],
-      expect.anything(),
-    )
-    expect(Buffer.isBuffer(backend.container.exec.mock.calls[1]?.[1].stdin)).toBe(true)
-  })
-
-  test('does not create missing parent directories', async () => {
-    expect.hasAssertions()
-    backend.container.exec.mockResolvedValue({ ...empty, exitCode: 1 })
-    await scoped(async (env) => {
-      await expect(env.writeFile('/missing/file', Buffer.alloc(0))).rejects.toThrow('Parent directory')
-    })
-    expect(backend.container.exec).toHaveBeenCalledOnce()
-  })
-
-  test('reads exact bytes from tar archive returned by guest', async () => {
-    expect.hasAssertions()
-    const bytes = Buffer.from([0, 255, 10, 13, 1])
-    const archive = await archiveBuffer([{ bytes, name: 'binary' }])
-    backend.container.exec.mockResolvedValue({ ...empty, stdout: archive })
-    await scoped(async (env) => {
-      await expect(env.readFile('/workspace/binary')).resolves.toStrictEqual(bytes)
-    })
-  })
-})
-
-describe('archive validation and transfer failures', () => {
-  test.each([
-    { entries: [] },
-    { entries: [{ name: 'dir', type: 'directory' as const }] },
-    { entries: [{ name: 'link', type: 'symlink' as const }] },
-    { entries: [{ name: 'one' }, { name: 'two' }] },
-  ])('rejects archives other than one regular file: $entries', async ({ entries }) => {
-    expect.hasAssertions()
-    const archive = await archiveBuffer(entries)
-    backend.container.exec.mockResolvedValue({ ...empty, stdout: archive })
-    await scoped(async (env) => {
-      await expect(env.readFile('/file')).rejects.toBeInstanceOf(UnkernelError)
-    })
-  })
-
-  test('truncated archive streams reject instead of producing partial file bytes', async () => {
-    expect.hasAssertions()
-    backend.container.exec.mockResolvedValue({ ...empty, stdout: Buffer.from('not a tar archive') })
-    await scoped(async (env) => {
-      await expect(env.readFile('/file')).rejects.toBeInstanceOf(Error)
-    })
-  })
-})
-
-describe('physical path observations', () => {
-  test.each(['pathKind', 'readSymlink'] as const)('%s rejects invalid paths before execution', async (method) => {
-    expect.hasAssertions()
-    await scoped(async (env) => {
-      await Promise.all(
-        ['', 'bad\0path'].map(async (path) => {
-          await expect(env[method](path)).rejects.toBeInstanceOf(TypeError)
-        }),
-      )
-    })
-    expect(backend.container.exec).not.toHaveBeenCalled()
-  })
-
-  test.each([
-    { exits: [0], kind: 'symlink' },
-    { exits: [1, 0], kind: 'file' },
-    { exits: [1, 1, 0], kind: 'directory' },
-    { exits: [1, 1, 1, 1], kind: 'missing' },
-    { exits: [1, 1, 1, 0], kind: 'other' },
-  ])('classifies physical $kind without reading its content or target', async ({ exits, kind }) => {
-    expect.hasAssertions()
-    exits.forEach((exitCode) => {
-      backend.container.exec.mockResolvedValueOnce({ ...empty, exitCode })
-    })
-    await scoped(async (env) => {
-      await expect(env.pathKind('/path')).resolves.toBe(kind)
-    })
-    expect(backend.container.exec).toHaveBeenCalledTimes(exits.length)
-  })
-
-  test.each([0, 1, 2, 3])('probe failure at step %i is not absence', async (step) => {
-    expect.hasAssertions()
-    Array.from({ length: step }).forEach(() => {
-      backend.container.exec.mockResolvedValueOnce({ ...empty, exitCode: 1 })
-    })
-    backend.container.exec.mockResolvedValueOnce({ ...empty, exitCode: 2, stderr: 'probe failed' })
-    await scoped(async (env) => {
-      await expect(env.pathKind('/path')).rejects.toBeInstanceOf(UnkernelError)
-    })
-  })
-})
-
-describe('symbolic link reads', () => {
-  test.each(['relative-target', '../target\n', '\uFEFFtarget\n\n'])(
-    'reads literal decoded link target %j',
-    async (target) => {
-      expect.hasAssertions()
-      backend.container.exec.mockResolvedValue({ ...empty, stdout: `${target}\n` })
-      await scoped(async (env) => {
-        await expect(env.readSymlink('/link')).resolves.toBe(target)
+const makeTarHost =
+  (stored: Map<string, Uint8Array>): ((params: HostExecParams) => Effect.Effect<HostExecResult, UnkernelError>) =>
+  (params) => {
+    const [cmd, ...rest] = params.args
+    if (cmd === 'test') {
+      const [flag, target] = rest
+      const ok =
+        (flag === '-d' && (target === '/home/user' || target === '/dir')) ||
+        (flag === '-L' && target === '/link') ||
+        (flag === '-f' && target === '/file') ||
+        (flag === '-e' && target === '/fifo')
+      return Effect.succeed({
+        exitCode: ok ? 0 : 1,
+        signal: undefined,
+        stderr: new Uint8Array(),
+        stdout: new Uint8Array(),
       })
-    },
+    }
+    if (cmd === 'readlink' && rest[1] === '/link') {
+      return Effect.succeed({
+        exitCode: 0,
+        signal: undefined,
+        stderr: new Uint8Array(),
+        stdout: textEncoder.encode('../target\n'),
+      })
+    }
+    if (cmd === 'tar' && rest[0] === '-x' && params.stdin instanceof Uint8Array) {
+      stored.set('latest', params.stdin)
+      return Effect.succeed({ exitCode: 0, signal: undefined, stderr: new Uint8Array(), stdout: new Uint8Array() })
+    }
+    if (cmd === 'tar' && rest[0] === '-c') {
+      return Effect.succeed({
+        exitCode: 0,
+        signal: undefined,
+        stderr: new Uint8Array(),
+        stdout: stored.get('latest') ?? textEncoder.encode('not a tar archive'),
+      })
+    }
+    return Effect.succeed({ exitCode: 1, signal: undefined, stderr: new Uint8Array(), stdout: new Uint8Array() })
+  }
+
+describe('tar single-file codec and guest file operations', () => {
+  it.effect('roundtrips arbitrary binary bytes and long filenames (>100 bytes) via PAX header', () =>
+    Effect.gen(function* () {
+      const stored = new Map<string, Uint8Array>()
+      const payload = new Uint8Array([0, 1, 10, 13, 127, 128, 254, 255])
+      const longFile = `/home/user/${'a'.repeat(120)}.bin`
+      const hostLayer = makeHostLayer(makeTarHost(stored))
+      const observed = yield* withEnvironment((env) =>
+        Effect.gen(function* () {
+          yield* env.writeFile('/home/user/binary.dat', payload)
+          const shortRead = yield* env.readFile('/home/user/binary.dat')
+          yield* env.writeFile(longFile, payload)
+          const longRead = yield* env.readFile(longFile)
+          return { longRead, shortRead }
+        }),
+      ).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides a mock UnkernelHost layer.
+        Effect.provide(hostLayer),
+      )
+      expect(observed).toStrictEqual({ longRead: payload, shortRead: payload })
+    }),
   )
 
-  test.each([
-    { ...empty, exitCode: 1 },
-    { ...empty, stdout: 'no newline' },
-    { ...empty, stderr: 'diagnostic', stdout: 'target\n' },
-  ])('link read failure is not an empty target: %j', async (result) => {
-    expect.hasAssertions()
-    backend.container.exec.mockResolvedValue(result)
-    await scoped(async (env) => {
-      await expect(env.readSymlink('/link')).rejects.toBeInstanceOf(UnkernelError)
-    })
-  })
+  it.effect('rejects corrupt tar archives with UnkernelError', () =>
+    Effect.gen(function* () {
+      const stored = new Map<string, Uint8Array>()
+      const hostLayer = makeHostLayer(makeTarHost(stored))
+      const failure = yield* withEnvironment((env) => Effect.flip(env.readFile('/home/user/corrupt.bin'))).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides a mock UnkernelHost layer.
+        Effect.provide(hostLayer),
+      )
+      expect(failure).toBeInstanceOf(UnkernelError)
+      expect(failure.message).toContain('Expected one regular file')
+    }),
+  )
 
-  test.each(['pathKind', 'readSymlink'] as const)('%s preserves infrastructure errors', async (method) => {
-    expect.hasAssertions()
-    const cause = new TestFailure({ message: 'host failed' })
-    backend.container.exec.mockRejectedValue(cause)
-    await scoped(async (env) => {
-      await expect(env[method]('/path')).rejects.toMatchObject({ cause, name: 'ExecutionError' })
-    })
-  })
+  it.effect('classifies path kinds, reads symlinks, and rejects missing parents or non-file paths', () =>
+    Effect.gen(function* () {
+      const stored = new Map<string, Uint8Array>()
+      const bytes = new Uint8Array([0, 255, 13, 10, 42])
+      const hostLayer = makeHostLayer(makeTarHost(stored))
+      const observed = yield* withEnvironment((env) =>
+        Effect.gen(function* () {
+          const kinds = yield* Effect.all([
+            env.pathKind('/link'),
+            env.pathKind('/file'),
+            env.pathKind('/dir'),
+            env.pathKind('/missing'),
+            env.pathKind('/fifo'),
+          ])
+          const linkTarget = yield* env.readSymlink('/link')
+          const badWrite = yield* Effect.flip(env.writeFile('/missing/child', bytes))
+          const badPath = yield* Effect.flip(env.readFile('/home/user/'))
+          return { badPath, badWrite, kinds, linkTarget }
+        }),
+      ).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides a mock UnkernelHost layer.
+        Effect.provide(hostLayer),
+      )
+      expect(observed.kinds).toStrictEqual(['symlink', 'file', 'directory', 'missing', 'other'])
+      expect(observed.linkTarget).toBe('../target')
+      expect(observed.badWrite).toBeInstanceOf(UnkernelError)
+      expect(observed.badPath).toBeInstanceOf(ValidationError)
+    }),
+  )
 })

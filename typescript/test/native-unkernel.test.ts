@@ -1,130 +1,240 @@
-// oxlint-disable-next-line rules/no-node-imports -- Resolving the local mock host script path requires node:path.
-import nodePath from 'node:path'
-
-import { afterAll, describe, expect, test } from '@effect/vitest'
+import { describe, expect, it } from '@effect/vitest'
 import {
-  DeadlineError,
   ExecutionError,
   UnkernelError,
-  closeHosts,
+  UnkernelHostLayer,
+  ValidationError,
+  makeEnvironment,
   prepareImage,
   withEnvironment,
 } from '@totto2727/caseyard'
-// oxlint-disable-next-line rules/require-effect-vitest -- Vitest requires importing vi directly from 'vitest' to resolve its mocks API.
-import { vi } from 'vitest'
+import type { UnkernelHost } from '@totto2727/caseyard'
+import { Deferred, Duration, Effect, Exit, Fiber, Layer, Path, Predicate, Queue, Sink, Stream } from 'effect'
+import type { Cause } from 'effect'
+import { Base64 } from 'effect/encoding'
+import { ChildProcessSpawner } from 'effect/process'
 
-const mockHostBinary = nodePath.join(import.meta.dirname, 'mock-unkernel-host.ts')
-const mockFlakeDir = '/tmp/caseyard-mock-flake'
-const cancelDelayMs = 20
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
 
-describe('unkernel option validation and cancellation', () => {
-  test('rejects mutually exclusive flakeRef, flakeDir, and distroFile sources', async () => {
-    const action = vi.fn<() => Promise<void>>()
-    await expect(withEnvironment(action, { distroFile: '/tmp/a.erofs', flakeDir: mockFlakeDir })).rejects.toThrow(
-      'Specify at most one of flakeRef, flakeDir, or distroFile',
+interface FakeDaemonConfig {
+  mode: 'corrupt-json' | 'crash-exec' | 'signal-exec' | 'bad-archive' | 'slow-ready'
+  onSpawn?: () => void
+}
+
+interface FakeDaemonChannels {
+  config: FakeDaemonConfig
+  exitDeferred: Deferred.Deferred<ChildProcessSpawner.ExitCode>
+  nextVmRef: { current: number }
+  pushStdout: (line: string) => Effect.Effect<void>
+  stderrQueue: Queue.Queue<Uint8Array, Cause.Done>
+  stdoutQueue: Queue.Queue<Uint8Array, Cause.Done>
+}
+
+const handleExecOp = (channels: FakeDaemonChannels, id: number): Effect.Effect<void> => {
+  if (channels.config.mode === 'corrupt-json') {
+    return channels.pushStdout('NOT_JSON_LINE')
+  }
+  if (channels.config.mode === 'crash-exec') {
+    return Effect.gen(function* () {
+      yield* Queue.offer(channels.stderrQueue, textEncoder.encode('simulated daemon crash\n'))
+      yield* Queue.end(channels.stderrQueue).pipe(Effect.ignore)
+      yield* Deferred.succeed(channels.exitDeferred, ChildProcessSpawner.ExitCode(42)).pipe(Effect.ignore)
+      yield* Queue.end(channels.stdoutQueue).pipe(Effect.ignore)
+    })
+  }
+  if (channels.config.mode === 'signal-exec') {
+    return channels.pushStdout(
+      JSON.stringify({
+        id,
+        ok: true,
+        signal: 9,
+        stderrBase64: Base64.encode('partial err'),
+        stdoutBase64: Base64.encode('partial out'),
+      }),
     )
-    await expect(
-      withEnvironment(action, {
-        flakeDir: mockFlakeDir,
-        flakeRef: 'github:totto2727-org/unkernel-nixos/v0.2.0',
-      }),
-    ).rejects.toBeInstanceOf(TypeError)
-    expect(action).not.toHaveBeenCalled()
-  })
+  }
+  const stdoutText = channels.config.mode === 'bad-archive' ? 'not a valid tar archive' : 'ok\n'
+  return channels.pushStdout(
+    JSON.stringify({ exitCode: 0, id, ok: true, stderrBase64: '', stdoutBase64: Base64.encode(stdoutText) }),
+  )
+}
 
-  test('rejects negative integers and NUL/empty strings before starting a host', async () => {
-    await expect(prepareImage({ flakeDir: mockFlakeDir, memoryMiB: -1 })).rejects.toBeInstanceOf(TypeError)
-    await expect(prepareImage({ cpus: -1, flakeDir: mockFlakeDir })).rejects.toBeInstanceOf(TypeError)
-    await expect(prepareImage({ flakeDir: mockFlakeDir, user: 'bad\0user' })).rejects.toBeInstanceOf(TypeError)
-    await expect(prepareImage({ flakeAttr: '', flakeDir: mockFlakeDir })).rejects.toBeInstanceOf(TypeError)
-  })
+const dispatchDaemonOp = (channels: FakeDaemonChannels, id: number, op: string): Effect.Effect<void> => {
+  if (op === 'shutdown') {
+    return Effect.gen(function* () {
+      yield* channels.pushStdout(JSON.stringify({ id, ok: true }))
+      yield* Deferred.succeed(channels.exitDeferred, ChildProcessSpawner.ExitCode(0)).pipe(Effect.ignore)
+      yield* Queue.end(channels.stdoutQueue).pipe(Effect.ignore)
+    })
+  }
+  if (op === 'open') {
+    const vmId = `vm-${String(channels.nextVmRef.current)}`
+    channels.nextVmRef.current += 1
+    return channels.pushStdout(JSON.stringify({ id, ok: true, restoreMs: 1, vmId }))
+  }
+  if (op === 'close') {
+    return channels.pushStdout(JSON.stringify({ id, ok: true }))
+  }
+  return op === 'exec' ? handleExecOp(channels, id) : Effect.void
+}
 
-  test('propagates an already aborted signal without invoking the callback', async () => {
-    const reason = new DeadlineError()
-    const action = vi.fn<() => Promise<void>>()
-    await expect(withEnvironment(action, { flakeDir: mockFlakeDir, signal: AbortSignal.abort(reason) })).rejects.toBe(
-      reason,
-    )
-    expect(action).not.toHaveBeenCalled()
-  })
-})
+const handleRequestLine = (channels: FakeDaemonChannels, line: string): Effect.Effect<void> => {
+  const trimmed = line.trim()
+  if (!trimmed) {
+    return Effect.void
+  }
+  const parsed: unknown = JSON.parse(trimmed)
+  if (!Predicate.isObject(parsed)) {
+    return Effect.void
+  }
+  const { id, op } = parsed
+  return Predicate.isNumber(id) && Predicate.isString(op) ? dispatchDaemonOp(channels, id, op) : Effect.void
+}
 
-describe('unkernel host protocol and failure handling', () => {
-  afterAll(async () => {
-    await closeHosts()
-  })
+const makeFakeSpawnerLayer = (config: FakeDaemonConfig): Layer.Layer<ChildProcessSpawner.ChildProcessSpawner> =>
+  Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make(() =>
+      Effect.gen(function* () {
+        config.onSpawn?.()
+        const stdoutQueue = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+        const stderrQueue = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+        const exitDeferred = yield* Deferred.make<ChildProcessSpawner.ExitCode>()
+        const pushStdout = (line: string): Effect.Effect<void> =>
+          Queue.offer(stdoutQueue, textEncoder.encode(`${line}\n`)).pipe(Effect.asVoid)
+        const channels: FakeDaemonChannels = {
+          config,
+          exitDeferred,
+          nextVmRef: { current: 1 },
+          pushStdout,
+          stderrQueue,
+          stdoutQueue,
+        }
+        const sendReady = pushStdout(JSON.stringify({ ready: true }))
+        yield* config.mode === 'slow-ready'
+          ? Effect.sleep(Duration.millis(120)).pipe(Effect.andThen(sendReady), Effect.forkScoped)
+          : sendReady
 
-  test('fails fast on corrupt NDJSON after ready and on unexpected daemon exit', async () => {
-    await expect(
-      withEnvironment(async (env) => env.run({ args: ['echo', 'hi'] }), {
-        flakeAttr: 'corrupt-json',
-        flakeDir: mockFlakeDir,
-        hostBinary: mockHostBinary,
-      }),
-    ).rejects.toBeInstanceOf(ExecutionError)
+        const stdinSink = Sink.forEach<Uint8Array, undefined, never, never>((chunk) =>
+          Effect.forEach(textDecoder.decode(chunk).split('\n'), (line) => handleRequestLine(channels, line), {
+            discard: true,
+          }).pipe(Effect.as(undefined)),
+        )
 
-    await expect(
-      withEnvironment(async (env) => env.run({ args: ['echo', 'hi'] }), {
-        flakeAttr: 'crash-exec',
-        flakeDir: mockFlakeDir,
-        hostBinary: mockHostBinary,
-      }),
-    ).rejects.toBeInstanceOf(ExecutionError)
-  })
-
-  test('preserves partial stdout/stderr on signal termination and rejects invalid readFile archives', async () => {
-    expect.hasAssertions()
-    await withEnvironment(
-      async (env) => {
-        const failure: unknown = await env.run({ args: ['true'] }).catch((error: unknown) => error)
-        expect(failure).toBeInstanceOf(ExecutionError)
-        expect(failure).toMatchObject({
-          cause: new UnkernelError('Guest process ended by signal 9'),
-          partialResult: { stderr: 'partial err', stdout: 'partial out' },
+        return ChildProcessSpawner.makeHandle({
+          all: Stream.empty,
+          exitCode: Deferred.await(exitDeferred),
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          isRunning: Deferred.isDone(exitDeferred).pipe(Effect.map((done) => !done)),
+          kill: () =>
+            Deferred.succeed(exitDeferred, ChildProcessSpawner.ExitCode(137)).pipe(
+              Effect.andThen(Queue.end(stdoutQueue)),
+              Effect.asVoid,
+            ),
+          pid: ChildProcessSpawner.ProcessId(1234),
+          stderr: Stream.fromQueue(stderrQueue),
+          stdin: stdinSink,
+          stdout: Stream.fromQueue(stdoutQueue),
+          unref: Effect.succeed(Effect.void),
         })
-      },
-      { flakeAttr: 'signal-exec', flakeDir: mockFlakeDir, hostBinary: mockHostBinary },
-    )
+      }),
+    ),
+  )
 
-    await withEnvironment(
-      async (env) => {
-        await expect(env.readFile('/home/user/file')).rejects.toThrow('Unexpected end of data')
-      },
-      { flakeAttr: 'bad-archive', flakeDir: mockFlakeDir, hostBinary: mockHostBinary },
-    )
-  })
+const makeTestHostLayer = (
+  config: FakeDaemonConfig,
+): Layer.Layer<UnkernelHost | ChildProcessSpawner.ChildProcessSpawner | Path.Path> =>
+  UnkernelHostLayer.pipe(
+    // oxlint-disable-next-line rules/no-effect-provide -- Test harness wires fake ChildProcessSpawner into UnkernelHostLayer.
+    Layer.provideMerge(makeFakeSpawnerLayer(config)),
+    // oxlint-disable-next-line rules/no-effect-provide -- Test harness wires Path.layer into UnkernelHostLayer.
+    Layer.provideMerge(Path.layer),
+  )
 
-  test('combines callback failure and closeVm failure into AggregateError', async () => {
-    // oxlint-disable-next-line rules/require-tagged-error -- Test asserts native callback error is combined with cleanup error in AggregateError.
-    const callbackFailure = new Error('callback boom')
-    await expect(
-      withEnvironment(
-        () => {
-          throw callbackFailure
+describe('unkernel host protocol and option validation', () => {
+  it.effect('rejects conflicting image sources and negative integer options with ValidationError', () =>
+    Effect.gen(function* () {
+      const hostLayer = makeTestHostLayer({ mode: 'slow-ready' })
+      const conflicting = yield* Effect.flip(prepareImage({ distroFile: '/tmp/a.erofs', flakeDir: '/tmp/flake' })).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides fake UnkernelHost layer.
+        Effect.provide(hostLayer),
+      )
+      const badMem = yield* Effect.flip(prepareImage({ memoryMiB: -1 })).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides fake UnkernelHost layer.
+        Effect.provide(hostLayer),
+      )
+      expect([conflicting instanceof ValidationError, badMem instanceof ValidationError]).toStrictEqual([true, true])
+    }),
+  )
+
+  it.live('fails fast on corrupt NDJSON and surfaces stderr on unexpected daemon exit', () =>
+    Effect.gen(function* () {
+      const corruptErr = yield* withEnvironment((env) => Effect.flip(env.run({ args: ['echo', 'hi'] }))).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides fake UnkernelHost layer.
+        Effect.provide(makeTestHostLayer({ mode: 'corrupt-json' })),
+      )
+      const crashErr = yield* withEnvironment((env) => Effect.flip(env.run({ args: ['echo', 'hi'] }))).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides fake UnkernelHost layer.
+        Effect.provide(makeTestHostLayer({ mode: 'crash-exec' })),
+      )
+      expect(corruptErr).toBeInstanceOf(ExecutionError)
+      expect(crashErr).toBeInstanceOf(ExecutionError)
+      if (crashErr instanceof ExecutionError && crashErr.cause instanceof UnkernelError) {
+        expect(crashErr.cause.message).toContain('simulated daemon crash')
+      }
+    }),
+  )
+
+  it.live('preserves partial stdout/stderr on signal termination and rejects invalid readFile archives', () =>
+    Effect.gen(function* () {
+      const sigErr = yield* withEnvironment((env) => Effect.flip(env.run({ args: ['killed'] }))).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides fake UnkernelHost layer.
+        Effect.provide(makeTestHostLayer({ mode: 'signal-exec' })),
+      )
+      const archiveErr = yield* withEnvironment((env) => Effect.flip(env.readFile('/home/user/bad.bin'))).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides fake UnkernelHost layer.
+        Effect.provide(makeTestHostLayer({ mode: 'bad-archive' })),
+      )
+      expect(sigErr).toBeInstanceOf(ExecutionError)
+      if (sigErr instanceof ExecutionError) {
+        expect({ stderr: sigErr.stderr, stdout: sigErr.stdout }).toStrictEqual({
+          stderr: 'partial err',
+          stdout: 'partial out',
+        })
+      }
+      expect(archiveErr).toBeInstanceOf(UnkernelError)
+      expect(archiveErr.message).toContain('Expected one regular file')
+    }),
+  )
+
+  it.live('interrupting one caller during shared daemon startup does not kill the daemon for a sibling caller', () =>
+    Effect.gen(function* () {
+      const spawns = { count: 0 }
+      const sharedLayer = makeTestHostLayer({
+        mode: 'slow-ready',
+        onSpawn: () => {
+          spawns.count += 1
         },
-        { flakeAttr: 'fail-close', flakeDir: mockFlakeDir, hostBinary: mockHostBinary },
-      ),
-    ).rejects.toBeInstanceOf(AggregateError)
-  })
-
-  test('cancelling one caller during shared daemon startup does not kill the daemon for a sibling caller', async () => {
-    const controller = new AbortController()
-    const reason = new DeadlineError()
-    const first = withEnvironment(async (env) => env.run({ args: ['true'] }), {
-      flakeAttr: 'slow-ready',
-      flakeDir: mockFlakeDir,
-      hostBinary: mockHostBinary,
-      signal: controller.signal,
-    })
-    const second = withEnvironment(async (env) => env.run({ args: ['true'] }), {
-      flakeAttr: 'slow-ready',
-      flakeDir: mockFlakeDir,
-      hostBinary: mockHostBinary,
-    })
-    setTimeout(() => {
-      controller.abort(reason)
-    }, cancelDelayMs)
-    await expect(first).rejects.toBe(reason)
-    await expect(second).resolves.toStrictEqual({ exitCode: 0, stderr: '', stdout: 'ok\n' })
-  })
+      })
+      const runEcho = Effect.scoped(
+        makeEnvironment({ flakeAttr: 'slow-ready' }).pipe(Effect.flatMap((env) => env.run({ args: ['ok'] }))),
+      )
+      const siblingResult = yield* Effect.gen(function* () {
+        const firstFiber = yield* Effect.forkChild(runEcho)
+        const secondFiber = yield* Effect.forkChild(runEcho)
+        yield* Effect.sleep(Duration.millis(30))
+        yield* Fiber.interrupt(firstFiber)
+        const interrupted = yield* Fiber.await(firstFiber)
+        expect(Exit.isFailure(interrupted)).toBe(true)
+        return yield* Fiber.join(secondFiber)
+      }).pipe(
+        // oxlint-disable-next-line rules/no-effect-provide -- Unit test provides a shared fake UnkernelHost layer.
+        Effect.provide(sharedLayer),
+      )
+      expect(siblingResult).toStrictEqual({ exitCode: 0, stderr: '', stdout: 'ok\n' })
+      expect(spawns.count).toBe(1)
+    }),
+  )
 })

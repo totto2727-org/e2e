@@ -1,24 +1,40 @@
-export { ExecutionError } from './execution-error.ts'
+export { DriverError } from './errors/driver-error.ts'
+export { DriverInstallationError } from './errors/driver-installation-error.ts'
+export { DriverJsonError } from './errors/driver-json-error.ts'
+export { DriverProtocolError } from './errors/driver-protocol-error.ts'
+export { ExecutionError } from './errors/execution-error.ts'
+export { TerminalError } from './errors/terminal-error.ts'
+export { UnkernelError } from './errors/unkernel-error.ts'
+export { ValidationError } from './errors/validation-error.ts'
+export { Environment, installDriver, makeGuestEnvironment, makeTerminal, withTerminal } from './environment.ts'
+export type { Command, EnvironmentService, GuestBackend, PathKind, Result } from './environment.ts'
 export {
-  withEnvironment,
-  prepareImage,
+  UnkernelHost,
+  UnkernelHostLayer,
+  UnkernelHostLive,
   closeHosts,
-  UnkernelError,
-  DeadlineError,
-  type UnkernelOptions,
-  type PreparedUnkernelImage,
+  environmentLayer,
+  environmentLayerLive,
+  makeEnvironment,
+  prepareImage,
+  withEnvironment,
 } from './unkernel.ts'
-export { type Environment, type Command, type Result, type PartialResult, type PathKind } from './environment.ts'
-export { type FilesystemSnapshot, type FileState, type SnapshotEntry } from './snapshot.ts'
-export { installDriver } from './driver.ts'
-export {
-  withTerminal,
-  TerminalError,
-  type TerminalSession,
-  type TerminalOptions,
-  type TerminalObservation,
-  type TerminalOutput,
-  type TerminalStatus,
-  type TerminalChannel,
-  type TerminalSignal,
+export type {
+  HostExecParams,
+  HostExecResult,
+  HostVmSession,
+  PreparedUnkernelImage,
+  UnkernelHostService,
+  UnkernelOptions,
+} from './unkernel.ts'
+export type { FileState, FilesystemSnapshot, SnapshotEntry } from './snapshot.ts'
+export type {
+  TerminalChannel,
+  TerminalObservation,
+  TerminalOperationError,
+  TerminalOptions,
+  TerminalOutput,
+  TerminalSession,
+  TerminalSignal,
+  TerminalStatus,
 } from './terminal.ts'

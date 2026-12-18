@@ -23,13 +23,13 @@ Verify successful execution with an exact greeting, including its final newline.
 ### Preconditions and fixtures
 
 - Nix and `caseyard-host-driver-unkernel` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
-- An ordinary Vitest `test.concurrent('prints greeting', ...)` calls public `withEnvironment` from `@totto2727/caseyard` inside its callback, forwarding `{ signal }` and receiving its own freshly cloned guest VM.
+- An `@effect/vitest` `layer(UnkernelHostLive, { concurrent: true, excludeTestServices: true })` suite calls public `makeEnvironment()` from `@totto2727/caseyard` inside `it.effect(...)`, receiving its own freshly cloned guest VM bound to the test's `Scope`.
 - The published `@totto2727/caseyard` dependency supplies its public JavaScript and declaration exports through npm, without checkout paths or aliases.
 
 ### Execution flow
 
-1. Inside the standard Vitest test callback, await `withEnvironment` with a command callback and `{ signal }`.
-2. Return `environment.run` with literal argv `['echo', 'hello from e2e']`, no working-directory override, and no environment overrides.
+1. Inside `it.effect(...)`, yield `makeEnvironment()` to acquire a scoped guest VM.
+2. Yield `env.run` with literal argv `['echo', 'hello from e2e']`, no working-directory override, and no environment overrides.
 3. Use the test context's `expect(result).toStrictEqual(...)` to compare all actual fields with `{ exitCode: 0, stderr: '', stdout: 'hello from e2e\n' }`.
 
 ### Expected results
@@ -74,8 +74,8 @@ Verify that an expected nonzero application status does not become a harness fai
 
 ### Execution flow
 
-1. Inside the separate standard Vitest test callback, await `withEnvironment` with a command callback and `{ signal }`.
-2. Return `environment.run` with literal argv `['false']`, retaining the default `/home/user` working directory and environment.
+1. Inside the separate `it.effect(...)` test callback, yield `makeEnvironment()` to acquire a scoped guest VM.
+2. Yield `env.run` with literal argv `['false']`, retaining the default `/home/user` working directory and environment.
 3. Use the test context's `expect(result).toStrictEqual(...)` to compare all actual fields with `{ exitCode: 1, stderr: '', stdout: '' }`.
 
 ### Expected results

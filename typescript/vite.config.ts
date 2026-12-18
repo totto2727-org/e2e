@@ -29,7 +29,7 @@ export default defineConfig({
       // Generate the shared public declarations before fixers start writing sources.
       fix: { cache: true, command: 'vp check --fix', dependsOn: ['build'] },
       test: { command: '', dependsOn: ['test:vitest', 'test:vitest-package'] },
-      'test:vitest': { cache: true, command: 'vp test run --project native --project native-host' },
+      'test:vitest': { cache: true, command: 'vp test run --project native' },
       'test:vitest-package': {
         cache: true,
         command: 'vp test run --project package',
@@ -45,17 +45,9 @@ export default defineConfig({
           alias: [{ find: '@totto2727/caseyard', replacement: `${import.meta.dirname}/src/caseyard.ts` }],
         },
         test: {
-          exclude: ['test/native-unkernel.test.ts'],
           include: ['test/native-*.test.ts'],
           name: 'native',
-          setupFiles: ['test/native-backend.ts'],
         },
-      },
-      {
-        resolve: {
-          alias: [{ find: '@totto2727/caseyard', replacement: `${import.meta.dirname}/src/caseyard.ts` }],
-        },
-        test: { include: ['test/native-unkernel.test.ts'], name: 'native-host' },
       },
       { test: { include: ['test/package.test.ts'], name: 'package' } },
       { test: { include: ['test/unkernel.test.ts'], name: 'e2e', testTimeout: 125_000 } },

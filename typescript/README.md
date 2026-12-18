@@ -1,7 +1,7 @@
 # Caseyard for TypeScript
 
-`@totto2727/caseyard` provides scoped NixOS EROFS + `unkernel-rs` guest environments for TypeScript CLI tests.
-It implements the [shared contract](../README.md) without a test-framework dependency and defaults to pinned [`totto2727-org/unkernel-nixos`](https://github.com/totto2727-org/unkernel-nixos) `v0.2.1` (`nixos-kw-init-slim`), running as non-root `user` in `/home/user` with passwordless `sudo` and `nix`.
+`@totto2727/caseyard` provides Effect v4 scoped NixOS EROFS + `unkernel-rs` guest environments designed for [`@effect/vitest`](https://effect.website/).
+It implements the [shared contract](../README.md) and defaults to pinned [`totto2727-org/unkernel-nixos`](https://github.com/totto2727-org/unkernel-nixos) `v0.2.1` (`nixos-kw-init-slim`), running as non-root `user` in `/home/user` with passwordless `sudo` and `nix`.
 
 ## Setup
 
@@ -9,12 +9,14 @@ It implements the [shared contract](../README.md) without a test-framework depen
 | -------------- | -------------------------------------------------------------------------------- |
 | Runtime        | Node.js 24 or newer.                                                             |
 | Backend        | Nix and `caseyard-host-driver-unkernel` on `PATH` (or via `options.hostBinary`). |
-| Test framework | Vitest (or any framework that awaits promises).                                  |
+| Test framework | `@effect/vitest` (`effect ^4.1.5`).                                              |
 
 ```json
 {
   "devDependencies": {
-    "@totto2727/caseyard": "^0.1.1"
+    "@effect/vitest": "^4.1.5",
+    "@totto2727/caseyard": "^0.1.1",
+    "effect": "^4.1.5"
   }
 }
 ```
@@ -22,36 +24,38 @@ It implements the [shared contract](../README.md) without a test-framework depen
 ## Usage
 
 ```ts
-import { closeHosts, withEnvironment } from '@totto2727/caseyard'
-import { afterAll, expect, test } from 'vitest'
+import { expect, layer } from '@effect/vitest'
+import { UnkernelHostLive, makeEnvironment } from '@totto2727/caseyard'
+import { Effect } from 'effect'
 
-afterAll(async () => {
-  await closeHosts()
-})
-
-test('greeting', async ({ signal }) => {
-  await withEnvironment(
-    async (env) => {
-      const result = await env.run({ args: ['id', '-un'] })
+layer(UnkernelHostLive, { excludeTestServices: true })('greeting', (it) => {
+  it.effect('runs as non-root user', () =>
+    Effect.gen(function* () {
+      const env = yield* makeEnvironment()
+      const result = yield* env.run({ args: ['id', '-un'] })
       expect(result).toStrictEqual({ exitCode: 0, stderr: '', stdout: 'user\n' })
-    },
-    { signal },
+    }),
   )
 })
 ```
 
+You can also provide a fresh `Environment` per test via `layer(environmentLayerLive(), { buildPerTest: true, excludeTestServices: true })` and `yield* Environment`.
+
 ## Values and operations
 
-| Export                                                              | Purpose                                                                                |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `withEnvironment(action, options?)`                                 | Clone a fresh guest VM from the cached `.ukram` snapshot and run `action`.             |
-| `prepareImage(options?)`                                            | Build or reuse the hash-cached EROFS image and `.ukram` RAM snapshot.                  |
-| `closeHosts()`                                                      | Shut down pooled `caseyard-host-driver-unkernel` host daemons started by this process. |
-| `installDriver(env, bytes)`                                         | Stage the static Linux driver inside the guest for `env.snapshot` and `withTerminal`.  |
-| `withTerminal(env, cmd, options, action)`                           | Run an interactive PTY terminal session via the installed static driver.               |
-| `UnkernelError`, `DeadlineError`, `ExecutionError`, `TerminalError` | Typed infrastructure, deadline, execution, and terminal errors.                        |
+| Export                                                                                                                                     | Purpose                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `UnkernelHost`, `UnkernelHostLayer`, `UnkernelHostLive`                                                                                    | Effect `Context.Service` and Layers managing pooled `caseyard-host-driver-unkernel` host daemons.    |
+| `Environment`, `environmentLayer(options?)`, `environmentLayerLive(options?)`                                                              | Effect `Context.Service` and scoped Layers providing a cloned guest VM.                              |
+| `makeEnvironment(options?)`                                                                                                                | Acquire a fresh cloned guest VM bound to the enclosing `Scope` (e.g. `@effect/vitest` `it.effect`).  |
+| `withEnvironment(action, options?)`                                                                                                        | Run an Effect callback inside an explicit sub-scope with a fresh cloned guest VM.                    |
+| `prepareImage(options?)`                                                                                                                   | Build or reuse the hash-cached EROFS image and `.ukram` RAM snapshot.                                |
+| `closeHosts`                                                                                                                               | Shut down pooled `caseyard-host-driver-unkernel` host daemons managed by the current `UnkernelHost`. |
+| `installDriver(env, bytes)`                                                                                                                | Stage the static Linux guest driver inside the guest for `env.snapshot` and terminals.               |
+| `makeTerminal(env, cmd, options?)`, `withTerminal(env, { command, options }, action)`                                                      | Run a scoped interactive PTY terminal session via the installed static guest driver.                 |
+| `UnkernelError`, `ExecutionError`, `ValidationError`, `TerminalError`, `DriverInstallationError`, `DriverJsonError`, `DriverProtocolError` | Tagged Effect errors (`Data.TaggedError`).                                                           |
 
-`Environment` provides `signal`, `run(command)`, `writeFile(path, bytes)`, `readFile(path)`, `pathKind(path)`, `readSymlink(path)`, and `snapshot(paths)`.
+`EnvironmentService` provides `run(command)`, `writeFile(path, bytes)`, `readFile(path)`, `pathKind(path)`, `readSymlink(path)`, `installDriver(bytes)`, `snapshot(paths)`, `makeTerminal(command, options?)`, and `withTerminal(command, options, action)`.
 
 ## Development
 
