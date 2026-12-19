@@ -1,12 +1,11 @@
 # Caseyard
 
 Libraries for CLI end-to-end tests in disposable Linux containers.
-Define tests with your language's standard framework.
-Use Caseyard for container, command, and file operations.
+Write tests with your language's standard test framework and use Caseyard for container, command, file, snapshot, and terminal operations.
 
 ## Choose an implementation
 
-| Language   | Usage and API                                                                                   | Test framework |
+| Language   | Guide                                                                                           | Test framework |
 | ---------- | ----------------------------------------------------------------------------------------------- | -------------- |
 | Go         | [Usage](./go/README.md#usage) · [API](./go/README.md#api)                                       | `testing`      |
 | Haskell    | [Usage](./haskell/README.md#use-the-library) · [API](./haskell/README.md#values-and-operations) | Hspec          |
@@ -15,142 +14,75 @@ Use Caseyard for container, command, and file operations.
 
 ## Prerequisites and setup
 
-- Access to a Linux-container Docker Engine.
-- A local application image, built before the tests.
-- The runtime and dependencies in your language guide above.
+- A Linux-container Docker Engine and a local application image built before tests run.
+- Caseyard never builds, pulls, or removes your application image and never mounts the host workspace.
+- The Go, Haskell, and Rust libraries do not require Node.js or JavaScript tools.
 
-| Image requirement                                                        | When needed          |
-| ------------------------------------------------------------------------ | -------------------- |
-| An entrypoint that keeps the container running, such as `sleep infinity` | All tests            |
-| `test` with `-e`, `-L`, `-f`, and `-d`                                   | Path kinds           |
-| `readlink` with `--` support                                             | Literal link targets |
-| An existing parent directory                                             | File transfers       |
-
-Use the setup instructions in your language guide.
-The Go, Haskell, and Rust libraries do not require JavaScript tools.
+| Image requirement                                                   | Needed for    |
+| ------------------------------------------------------------------- | ------------- |
+| Entrypoint that keeps the container running (e.g. `sleep infinity`) | All tests     |
+| `test` with `-e`, `-L`, `-f`, `-d`                                  | `pathKind`    |
+| `readlink --`                                                       | `readSymlink` |
+| Existing parent directory                                           | `writeFile`   |
 
 ### Static driver for snapshots and terminals
 
-Snapshots and terminals also require a caller-supplied static Linux driver.
-Follow [driver setup](./docs/driver.md) to build it for the container architecture and install it inside each environment scope.
-Command and file APIs do not require the driver.
-
-## Purpose and boundaries
-
-Keep application workflows and assertions in your tests.
-
-| Caseyard provides                                  | Caller or test framework provides                           |
-| -------------------------------------------------- | ----------------------------------------------------------- |
-| A fresh container from a local image               | Image builds, test discovery, scheduling, and reporting     |
-| Argv execution and observable output or file state | An explicit shell when shell syntax is needed               |
-| Scoped resources and cleanup attempts              | Application readiness checks and application-specific state |
-
-Caseyard does not mount the host workspace or remove the caller's image.
-Backend image-pull behavior is defined in each language guide.
+Snapshots and terminal sessions require a caller-supplied static Linux driver built for the **container** architecture and installed once per environment scope.
+Command and file APIs do not require the driver. See [docs/driver.md](./docs/driver.md).
 
 ## Shared values
 
-| Value                                 | Contract                                                                                                  |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Test scope                            | One ordinary test body owns the environment lifetime.                                                     |
-| Command                               | Nonempty argv and executable, with optional working directory and environment entries. No implicit shell. |
-| Arguments, directory, and environment | Preserve argument boundaries, empty argument values, and environment values. Reject NUL before execution. |
-| Result                                | Exit code and separate stdout/stderr. Order is preserved within each stream, not between streams.         |
-| Environment                           | Command and file operations for one case container.                                                       |
-
-File APIs preserve exact bytes.
-Language guides define command-output decoding and partial-output limits.
-A nonzero application exit is a result.
-Infrastructure failure, cancellation, or deadline expiry is an error without a valid exit code.
-Whole-scope cancellation can propagate a framework exception instead of returning an outcome.
+| Value   | Contract                                                                                                                                                           |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Command | Nonempty `argv` and executable, optional working directory and `KEY=value` env entries; no implicit shell. Rejects NUL bytes before execution.                     |
+| Result  | Application exit code and separate `stdout`/`stderr` byte streams (order preserved within each stream, not across streams). Nonzero exits are results, not errors. |
+| Error   | Infrastructure failure, cancellation, or deadline expiry returns an error without a valid exit code.                                                               |
 
 ## Shared operations
 
-The names below identify behavior.
-Language-specific spellings are in the language guides.
+| Operation          | Contract                                                                                                                            |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| With environment   | Resolve local image, start a fresh container, and attempt cleanup on scope exit.                                                    |
+| Run command        | Execute `argv` and return exit code plus separate output streams.                                                                   |
+| Write / Read file  | Transfer exact bytes (`writeFile` sets mode `0644`; parent directory must exist).                                                   |
+| Path kind          | Return `missing`, `file`, `directory`, `symlink`, or `other` without following links. Probe exits other than `0` or `1` are errors. |
+| Read symbolic link | Return literal link target without resolution (dangling links are valid).                                                           |
 
-| Operation          | Contract                                                                                                        |
-| ------------------ | --------------------------------------------------------------------------------------------------------------- |
-| With environment   | Resolve a local image, start a fresh container, and attempt cleanup at scope exit.                              |
-| Run command        | Return the exit code and separate output streams.                                                               |
-| Write file         | Copy exact bytes with mode `0644`. The parent directory must exist.                                             |
-| Read file          | Return exact file bytes.                                                                                        |
-| Path kind          | Return missing, physical file, physical directory, symbolic link, or other. Inspect links before their targets. |
-| Read symbolic link | Return the literal target without resolution or normalization. A dangling target is valid.                      |
-
-Use the framework's standard equality matcher for command results, file bytes, path kinds, and snapshot values.
-Caseyard returns observations and infrastructure errors, not assertion failures.
-Path-probe exit codes other than `0` or `1` are errors, not evidence of absence.
+Use your test framework's equality and snapshot matchers for assertions; Caseyard returns observations and errors, not verdicts.
 
 ### File-state snapshots
 
-For tests that compare selected paths before and after an application operation.
-Pass captured values to native equality matchers, or use [Vitest's saved snapshots](https://vitest.dev/guide/snapshot.html) for a version-controlled baseline.
-Caseyard does not implement snapshot storage, serializers, or update commands.
+Capture explicit paths in deterministic sorted order as `missing`, `file` (exact bytes), `directory`, or `symlink` (literal target bytes).
 
-| Aspect         | Contract                                                                                                                                             |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Selected paths | Explicit paths distinguish missing, physical file, physical directory, and symbolic link.                                                            |
-| Compared state | Exact file bytes and literal link-target bytes, including dangling links.                                                                            |
-| Representation | Values in deterministic path order, suitable for native equality and diff reporting. JSON whitespace and equivalent resolved links can still differ. |
-| Exclusions     | No recursion or metadata comparison. Add each descendant path that matters.                                                                          |
-| Read failures  | Permission errors, read failures, and unsupported path kinds fail capture, not record absence.                                                       |
-| Mutation       | Capture does not change expected values or application content. Framework snapshot updates affect only the test baseline.                            |
-| Consistency    | Capture is not atomic across paths or concurrent writes. Synchronize the application before comparison.                                              |
+- No implicit recursion or metadata comparison; list every descendant path that matters.
+- Permission errors, read failures, and unsupported special files fail capture rather than reporting `missing`.
+- Capture is not atomic across paths or concurrent writes; synchronize the application before snapshotting.
+- Caseyard does not store or update snapshot baselines; use native equality or framework snapshots (e.g. Vitest).
+
+Formal contract: [specs/driver-protocol.fsl](./specs/driver-protocol.fsl).
 
 ### Terminal sessions
 
-For tests that wait for output before sending input or checking intermediate file state.
-Use sequential session operations and bounded waits, not fixed sleeps for readiness.
+Run interactive or piped-stdin CLI sessions against a PTY with sequential operations and bounded waits (avoid fixed sleeps for readiness).
 
-| Aspect            | Contract                                                                                                                                                                  |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Startup           | Command argv, working directory, and environment apply to the child. Default geometry: 40 rows × 120 columns. Valid range: `1..65535`.                                    |
-| Channels          | Stdin and stderr use a PTY. Stdout is a separate byte stream. Terminal output can include echo and line-discipline effects. No cross-channel ordering guarantee.          |
-| Pipe input        | Optional finite stdin bytes followed by EOF. Reject interactive send in this mode. Report unread input after exit.                                                        |
-| Expect            | Match nonempty literal bytes across reads. Consume through each match with a separate cursor per channel. Retain trailing bytes.                                          |
-| Input             | Send raw bytes. Ctrl-C and Ctrl-D are not aliases for an API signal or transport closure.                                                                                 |
-| Resize            | Update geometry and send `SIGWINCH` to the application process group.                                                                                                     |
-| Signals           | Send `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, `SIGKILL`, `SIGUSR1`, or `SIGUSR2` to that process group.                                                                  |
-| Observations      | Cumulative raw bytes, running/exited/signaled status, and normalized termios. File assertions can run while the child is running.                                         |
-| Restoration       | Ignore kernel bookkeeping and equivalent standard baud-rate encodings, but retain other mode/rate differences. A running observation is not proof of restoration at exit. |
-| Screen and cursor | Assert application-specific restoration against raw ANSI bytes in the consumer test.                                                                                      |
-| Timeouts          | Finite, positive, at most 60 seconds. The default 50-second watchdog does not extend the environment budget.                                                              |
-| Scope exit        | Attempt to stop the process group, reap the child, and remove session resources. Language guides define cancellation and partial-output limits.                           |
+- **Startup**: inherits command `argv`, working directory, and env. Default geometry `40×120` (valid `1..65535`); default timeout `50s` (valid `(0, 60]`, does not extend the environment budget).
+- **Channels**: `stdin`/`stderr` use a PTY; `stdout` is a separate pipe. No cross-channel ordering guarantee.
+- **Pipe input**: optional finite `stdin` bytes + EOF; rejects `send` in this mode and reports `unreadInput` after exit.
+- **Operations**: `observe`, `expect` (nonempty literal bytes, per-channel cursor), `send` (raw bytes; Ctrl-C/Ctrl-D are literal), `resize` (`SIGWINCH`), `signal` (`SIGINT|SIGTERM|SIGHUP|SIGQUIT|SIGKILL|SIGUSR1|SIGUSR2`), `wait`, and idempotent `close`.
+- **Observations**: cumulative raw bytes, `running`/`exited`/`signaled` status, and normalized termios (ignoring kernel `PENDIN` and equal standard `CIBAUD`). Screen/cursor restoration assertions remain caller-owned.
+- **Cleanup**: scope exit stops the process group, reaps the child, and removes session resources; container teardown is the final boundary.
 
-Container teardown is the final process boundary after cancellation or transport failure.
-If the image's PID 1 does not reap adopted processes, a stopped session server can remain as a zombie until container teardown.
+Formal contract: [specs/pty-session.fsl](./specs/pty-session.fsl).
 
 ## Lifecycle, deadlines, and cancellation
 
-| Boundary              | Contract                                                                                                                 |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Operation budget      | One minute, starting before local image inspection. Shared by all case operations. Does not bound arbitrary caller code. |
-| Missing image         | Fail before container startup.                                                                                           |
-| Container             | Start a fresh instance from the resolved image with its entrypoint.                                                      |
-| Scheduling            | The test framework owns scheduling. Caseyard adds no suite-wide concurrency limit.                                       |
-| Completion or failure | Attempt container cleanup and preserve the caller's image. Language guides define cleanup timing and error handling.     |
-| Cancellation recovery | Backend-specific. Closing an exec connection does not prove that the remote process stopped.                             |
-
-Daemon outages and unresolved creation outcomes can prevent cleanup.
-Recovery cannot find a container created only after both the failed request and the cleanup lookup complete.
-
-## Docker connections
-
-The baseline is a local Linux-container Engine over a Unix socket.
-
-| Language   | Connection support                                                                                                               |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Go         | Testcontainers configuration and TLS, with negotiated or explicit API versions. Initial TLS dialing follows the upstream dialer. |
-| Haskell    | Unix sockets and HTTP/TCP with unversioned Engine endpoints. Reject TLS and explicit API-version overrides.                      |
-| TypeScript | Testcontainers Node.js discovery and configuration. See the language guide for endpoint and cancellation limits.                 |
-| Rust       | Testcontainers Rust configuration and API negotiation. See the language guide for endpoint and cleanup limits.                   |
-
-Support in one implementation does not imply support in another.
+- **Operation budget**: 1 minute starting before local image inspection, shared across all operations in a scope (does not preempt arbitrary caller code).
+- **Scheduling**: owned by the test framework; Caseyard adds no suite-wide concurrency limit.
+- **Cleanup**: attempts container removal on completion or failure and preserves the caller's image. Cancellation recovery and Docker endpoint support (Unix socket baseline, plus backend-specific TCP/TLS) are documented in each language guide.
 
 ## Development
 
-See [AGENTS.md](./AGENTS.md) for repository setup, toolchains, and validation.
+See [AGENTS.md](./AGENTS.md) for maintainer setup, toolchains, and validation.
 
 ## License
 

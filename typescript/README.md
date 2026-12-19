@@ -1,17 +1,11 @@
 # Caseyard for TypeScript
 
-`@totto2727/caseyard` provides scoped container environments for TypeScript users writing CLI tests.
-It uses [Testcontainers for Node.js](https://node.testcontainers.org/) and implements the [shared contract](../README.md) without a test-framework dependency.
+`@totto2727/caseyard` provides framework-independent scoped container environments on [Testcontainers for Node.js](https://node.testcontainers.org/).
+See [README.md](../README.md) for shared prerequisites, values, operations, snapshots, and terminal contracts.
 
 ## Setup
 
-| Requirement                    | Consumer setup                                                                                      |
-| ------------------------------ | --------------------------------------------------------------------------------------------------- |
-| Runtime                        | Node.js 24 or newer.                                                                                |
-| Container image and Engine     | [Shared prerequisites](../README.md#prerequisites-and-setup) and [Docker support](#docker-support). |
-| Test framework for the example | Vitest in your test dependencies.                                                                   |
-
-Add the dependency to your `package.json` and install it with your package manager:
+Requires Node.js 24+, a Linux-container Docker Engine ([Docker support](#docker-support)), and your test framework (e.g. Vitest).
 
 ```json
 {
@@ -20,9 +14,6 @@ Add the dependency to your `package.json` and install it with your package manag
   }
 }
 ```
-
-The package exports ESM JavaScript and TypeScript declarations.
-Consumers do not build this repository.
 
 ## Usage
 
@@ -45,141 +36,48 @@ test.concurrent('greeting', async (context) => {
 }, 125_000)
 ```
 
-Use ordinary Vitest test names and assertions.
-Vitest controls scheduling, concurrency, and timeouts.
-There is no `/vitest` adapter.
-
-> [!IMPORTANT]
-> Await all environment operations before the callback returns.
-> Forward `context.signal` to stop waiting for library operations when Vitest cancels the test.
-> The library cannot terminate caller code that ignores cancellation or blocks the JavaScript event loop.
+Await all environment operations before the callback returns and forward `context.signal` for cancellation. Allow ≥125s test timeout (60s operation budget + 30s cleanup budget + headroom).
 
 ## Values and operations
 
-See the [shared values](../README.md#shared-values) for command validation and output rules.
-The [shared operations](../README.md#shared-operations) define comparisons, file modes, parent-directory requirements, and symbolic-link behavior.
+`withEnvironment<T>(image: string, action: (env: Environment) => Promise<T>, signal?: AbortSignal): Promise<T>`
 
-```ts
-declare function withEnvironment<T>(
-  image: string,
-  action: (environment: Environment) => Promise<T>,
-  signal?: AbortSignal,
-): Promise<T>
-```
-
-The promise returns the callback value after cleanup succeeds.
-
-| Exported type   | Fields                                                                      |
-| --------------- | --------------------------------------------------------------------------- |
-| `Command`       | `args: readonly string[]`, `workingDir?: string`, `env?: readonly string[]` |
-| `Result`        | `exitCode: number`, `stdout: string`, `stderr: string`                      |
-| `PartialResult` | `stdout: string`, `stderr: string`, `exitCode?: never`                      |
-
-| `Environment` member                         | Type                |
-| -------------------------------------------- | ------------------- |
-| `readonly signal`                            | `AbortSignal`       |
-| `run(command: Command)`                      | `Promise<Result>`   |
-| `writeFile(path: string, bytes: Uint8Array)` | `Promise<void>`     |
-| `readFile(path: string)`                     | `Promise<Buffer>`   |
-| `pathKind(path: string)`                     | `Promise<PathKind>` |
-| `readSymlink(path: string)`                  | `Promise<string>`   |
-
-`PathKind` is `'missing' | 'file' | 'directory' | 'symlink' | 'other'` and never follows a link to classify its target.
-`readSymlink` returns the literal decoded target without the command's final newline.
-It preserves newlines in the target, but exact arbitrary target bytes require a snapshot.
-Use your framework's matchers on returned observations, for example `context.expect(await environment.readFile(path)).toEqual(bytes)`.
-
-Environment entries must use `NAME=value` with a nonempty name.
-Empty values and values that contain `=` are preserved, and the last entry for a duplicate name wins.
-
-Testcontainers supplies separately decoded stdout and stderr, including trailing newlines.
-Its string decoding does not guarantee strict UTF-8 validation or preservation across split multibyte sequences.
-`Environment` exposes no Docker client.
+| API                  | TypeScript contract                                                                                                                                       |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Command` / `Result` | `Command { args, workingDir?, env? }`; `Result { exitCode, stdout, stderr }`; `PartialResult { stdout, stderr, exitCode?: never }`.                       |
+| `Environment`        | `readonly signal: AbortSignal`, `run(cmd)`, `writeFile(path, bytes)`, `readFile(path)`, `pathKind(path)`, `readSymlink(path)` (no Docker client exposed). |
+| `PathKind`           | `'missing' \| 'file' \| 'directory' \| 'symlink' \| 'other'`.                                                                                             |
+| Decoding notes       | `env` entries require `NAME=value` (last duplicate wins). `stdout`/`stderr`/`readSymlink` are decoded strings (use snapshots for exact arbitrary bytes).  |
 
 ## Filesystem snapshots
 
-See the [shared snapshot contract](../README.md#file-state-snapshots), [driver setup](../README.md#static-driver-for-snapshots-and-terminals), and the [snapshot example](./test/docker.test.ts#L173).
-Functions and types below are exported from `@totto2727/caseyard`.
+See [shared snapshots](../README.md#file-state-snapshots), [driver setup](../README.md#static-driver-for-snapshots-and-terminals), and [docker.test.ts](./test/docker.test.ts#L173).
 
-| API or value                                                                     | TypeScript contract                                                                                                                                                                                                 |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `installDriver(environment: Environment, executable: Uint8Array): Promise<void>` | Installs once per environment. Rejects empty bytes and concurrent or replacement installations. Failed installations can be retried. Required for nonempty snapshots and terminals, not command or file operations. |
-| `environment.snapshot(paths: readonly string[]): Promise<FilesystemSnapshot>`    | Sorts paths and captures duplicates once. Empty input returns an empty snapshot.                                                                                                                                    |
-| `FilesystemSnapshot`                                                             | Plain `{ entries: readonly SnapshotEntry[] }` observation. File and link-target buffers are defensive copies on every read.                                                                                         |
-| `SnapshotEntry`                                                                  | `{ path: string, state: FileState }`.                                                                                                                                                                               |
-| `FileState`                                                                      | `{ kind: 'missing' }`, `{ kind: 'file', bytes: Buffer }`, `{ kind: 'directory' }`, or `{ kind: 'symlink', target: Buffer }`.                                                                                        |
-
-Compare observations with `context.expect(await environment.snapshot(paths)).toEqual(before)`.
-Use `context.expect(await environment.snapshot(paths)).toMatchSnapshot()` for a reviewed, saved Vitest baseline, including exact bytes and literal link targets.
-Vitest owns baseline creation, comparison, and explicit updates with `vitest -u`.
-The library never stores or updates baselines.
+- `installDriver(environment: Environment, executable: Uint8Array): Promise<void>`: installs once per environment; rejects empty bytes and concurrent/duplicate installs (failed installs can be retried).
+- `environment.snapshot(paths: readonly string[]): Promise<FilesystemSnapshot>`: sorts and deduplicates paths (empty input returns empty snapshot). Returns `{ entries: readonly { path, state }[] }` with `FileState` variants `{ kind: 'missing' } | { kind: 'file', bytes: Buffer } | { kind: 'directory' } | { kind: 'symlink', target: Buffer }` (defensive copies).
+- Compare with `expect(...).toEqual(...)` or Vitest's `toMatchSnapshot()`.
 
 ## Terminal sessions
 
-See the [shared terminal contract](../README.md#terminal-sessions) and the [terminal example](./test/docker.test.ts#L284).
-`withTerminal` and the types below are exported from `@totto2727/caseyard`.
-Session methods belong to `TerminalSession`.
+See [shared terminal sessions](../README.md#terminal-sessions) and [docker.test.ts](./test/docker.test.ts#L284).
 
-| API or value                                                                                                                                           | TypeScript contract                                                                                                                                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `withTerminal<T>(environment: Environment, command: Command, options: TerminalOptions, action: (terminal: TerminalSession) => Promise<T>): Promise<T>` | Returns the callback value after cleanup. Await all session operations before the callback returns.                                                                                                                                                                               |
-| `TerminalOptions`                                                                                                                                      | `rows?: number`, `columns?: number`, `timeout?: number` (seconds), `input?: Uint8Array`. Omitted fields select shared defaults.                                                                                                                                                   |
-| `observe()`                                                                                                                                            | `Promise<TerminalObservation>`, as for all session methods below.                                                                                                                                                                                                                 |
-| `expect(channel: TerminalChannel, bytes: Uint8Array, timeout?: number)`                                                                                | Matches output. Timeout in seconds.                                                                                                                                                                                                                                               |
-| `send(bytes: Uint8Array)`                                                                                                                              | Sends terminal input.                                                                                                                                                                                                                                                             |
-| `resize(rows: number, columns: number)`                                                                                                                | Sets terminal geometry.                                                                                                                                                                                                                                                           |
-| `signal(name: TerminalSignal)`                                                                                                                         | Sends a supported signal.                                                                                                                                                                                                                                                         |
-| `wait(timeout?: number)`                                                                                                                               | Waits for exit and drained output. Timeout in seconds.                                                                                                                                                                                                                            |
-| `TerminalChannel`                                                                                                                                      | `'stdout'` or `'terminal'`.                                                                                                                                                                                                                                                       |
-| `TerminalSignal`                                                                                                                                       | `'SIGINT'`, `'SIGTERM'`, `'SIGHUP'`, `'SIGQUIT'`, `'SIGKILL'`, `'SIGUSR1'`, or `'SIGUSR2'`.                                                                                                                                                                                       |
-| `TerminalObservation`                                                                                                                                  | `stdout`, `terminal`, `unreadInput`: `Buffer`. `status`: `TerminalStatus`. `initialTermios`, `currentTermios`: terminal settings. `termiosRestored`: `boolean`.                                                                                                                   |
-| `TerminalStatus`                                                                                                                                       | `{ kind: 'running' }`, `{ kind: 'exited', code: number }`, or `{ kind: 'signaled', signal: number }`.                                                                                                                                                                             |
-| `TerminalError.observation`                                                                                                                            | Captured output on expected-byte timeout or premature exit, when supplied by the driver.                                                                                                                                                                                          |
-| Scope cleanup                                                                                                                                          | Invalidates the handle on success or failure. Uses a fresh 30-second waiting budget independent of the environment operation budget. Callback and cleanup failures produce an `AggregateError`. After environment cancellation, container teardown is the final process boundary. |
+| API               | TypeScript contract                                                                                                                                                                                      |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `withTerminal<T>` | `(env, cmd, options: TerminalOptions, action: (t: TerminalSession) => Promise<T>) => Promise<T>` — closes with a fresh 30s budget and invalidates handle on exit.                                        |
+| `TerminalOptions` | `rows?`, `columns?`, `timeout?` (seconds), `input?: Uint8Array` (omitted fields use shared defaults).                                                                                                    |
+| `TerminalSession` | `observe()`, `expect(ch, bytes, timeout?)`, `send(bytes)`, `resize(rows, cols)`, `signal(name)`, `wait(timeout?)` → `Promise<TerminalObservation>`.                                                      |
+| Supporting types  | `TerminalChannel` (`'stdout' \| 'terminal'`), `TerminalSignal` (`'SIGINT' \| 'SIGTERM' \| 'SIGHUP' \| 'SIGQUIT' \| 'SIGKILL' \| 'SIGUSR1' \| 'SIGUSR2'`), `TerminalStatus`, `TerminalError.observation`. |
 
-## Errors, deadlines and cleanup
+## Errors, deadlines, and cleanup
 
-| Condition                                                                                                         | Rejection or cause                                                                       |
-| ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Invalid command strings, empty argv or executable, invalid image, empty file path, or malformed environment entry | `TypeError`. NUL is invalid in command strings, image names, and file paths.             |
-| Command execution failure                                                                                         | `ExecutionError` with empty `partialResult` streams and a `cause`, but no exit code.     |
-| Docker failure                                                                                                    | `DockerError`, with optional `statusCode`. Daemon diagnostics do not enter child stderr. |
-| Operation deadline                                                                                                | `DeadlineError`.                                                                         |
-| Callback rejection                                                                                                | The original value, including a non-Error value, unless cleanup also fails.              |
-| Callback returns after cancellation                                                                               | The cancellation reason.                                                                 |
-| Multiple operation or cleanup failures                                                                            | `AggregateError` containing the failures.                                                |
-| Cleanup failure alone                                                                                             | The cleanup error.                                                                       |
-
-An `ExecutionError` cause can be a `DockerError`, `DeadlineError`, or cancellation reason.
-A `DockerError` retains the underlying Testcontainers error as its `cause`.
-Testcontainers does not expose partial output when exec fails.
-The library rejects missing or negative exit codes, but Testcontainers does not verify `Running: false` after output closes.
-
-| Budget or boundary  | TypeScript behavior                                                                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Operation           | Fixed 60-second budget from helper invocation, including startup. Vitest scheduling is outside this budget.                                       |
-| Cleanup             | Fresh 30-second waiting budget for `stop({ timeout: 0, remove: true, removeVolumes: true })`. Underlying requests can continue after this budget. |
-| Vitest timeout      | Allow for operation and cleanup, for example `125_000` milliseconds as above.                                                                     |
-| Cancellation        | Rejects pending operation waits and signals caller code. Testcontainers does not expose cancellation of startup, exec, or copy requests.          |
-| Callback completion | Closes `environment.signal`, then attempts to stop and remove the case container.                                                                 |
-
-See [shared lifecycle and cleanup limits](../README.md#lifecycle-deadlines-and-cancellation) for the common lifecycle.
-Containers that finish startup after cancellation receive a cleanup attempt when startup resolves.
-Cleanup failure at that point is logged through Testcontainers because the caller's promise has already settled.
-Partial startup failures rely on Testcontainers' resource reaper, not immediate scope cleanup.
-Do not disable the resource reaper when you need this recovery.
-Application images are not removed, but there is no image lease against external pruning.
+- Invalid inputs throw `TypeError`. Command failures throw `ExecutionError` (with `cause` and empty `partialResult`; Testcontainers does not expose partial exec output). Docker failures throw `DockerError`; timeouts throw `DeadlineError`. Combined callback + cleanup failures throw `AggregateError`.
+- Fixed 60s operation budget + fresh 30s cleanup waiting budget (`stop({ timeout: 0, remove: true, removeVolumes: true })`). Testcontainers does not cancel in-flight startup/exec/copy calls; partial startup failures rely on Ryuk (do not disable the resource reaper).
 
 ## Docker support
 
-| Setting or capability | Support                                                                                                                                                                                                                                                           |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime configuration | Testcontainers handles runtime discovery, `DOCKER_HOST`, and TLS settings. See its [configuration](https://node.testcontainers.org/configuration/) and [supported runtimes](https://node.testcontainers.org/supported-container-runtimes/). Use Linux containers. |
-| Application image     | Must exist locally. `PullPolicy.neverPull()` prevents application-image downloads.                                                                                                                                                                                |
-| Resource reaper       | Testcontainers manages Ryuk and its helper image, which can require a download and access to the Docker socket.                                                                                                                                                   |
-| File transfer         | `copyContentToContainer` writes mode `0644`. `copyArchiveFromContainer` supplies the archive for byte-preserving reads.                                                                                                                                           |
-| Data size             | Output and file contents are buffered in memory. Use small CLI test fixtures.                                                                                                                                                                                     |
+- Runtime discovery, `DOCKER_HOST`, and TLS follow [Testcontainers Node.js configuration](https://node.testcontainers.org/configuration/).
+- Uses `PullPolicy.neverPull()` so application images are never pulled (Ryuk may still be pulled). Outputs and files are buffered in memory.
 
 ## Development
 
-See [TypeScript maintenance](../AGENTS.md#typescript) for repository maintenance.
+See [AGENTS.md](../AGENTS.md).
