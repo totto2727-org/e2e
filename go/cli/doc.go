@@ -1,2 +1,2 @@
-// Package cli provides reusable Testcontainers helpers for CLI end-to-end tests.
+// Package cli provides reusable NixOS EROFS + unkernel-rs helpers for CLI end-to-end tests.
 package cli

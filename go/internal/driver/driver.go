@@ -122,7 +122,7 @@ func geometry(r request) (uint16, uint16, error) {
 func Run(args []string, output io.Writer) int {
 	result := func() reply {
 		if len(args) != 2 {
-			return failure(fmt.Errorf("usage: caseyard-driver MODE JSON"), nil)
+			return failure(fmt.Errorf("usage: caseyard-guest-driver MODE JSON"), nil)
 		}
 		r, err := parse(args[1])
 		if err != nil {

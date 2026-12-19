@@ -1,81 +1,88 @@
-import { describe, expect, test } from '@effect/vitest'
-import { installDriver, withTerminal } from '@totto2727/caseyard'
-import type * as testcontainers from 'testcontainers'
+import { describe, expect, it } from '@effect/vitest'
+import {
+  DriverInstallationError,
+  DriverJsonError,
+  DriverProtocolError,
+  ValidationError,
+  installDriver,
+  makeGuestEnvironment,
+} from '@totto2727/caseyard'
+import type { Command, GuestBackend, Result } from '@totto2727/caseyard'
+import { Effect } from 'effect'
 
-import { getBackend, driverScoped, empty, noop, scoped } from './native-backend.ts'
+const empty: Result = { exitCode: 0, stderr: '', stdout: '' }
 
-const backend = getBackend()
-
-describe('static driver installation', () => {
-  test('concurrent install attempts cannot stage or overwrite a second driver', async () => {
-    expect.hasAssertions()
-    const staging = Promise.withResolvers<Awaited<ReturnType<testcontainers.StartedTestContainer['exec']>>>()
-    backend.container.exec.mockReturnValueOnce(staging.promise)
-    await scoped(async (env) => {
-      const first = installDriver(env, Buffer.from('first'))
-      await expect(installDriver(env, Buffer.from('second'))).rejects.toThrow('already installed')
-      staging.resolve({ ...empty, output: '', stdout: '/tmp/caseyard-driver-test\n' })
-      await first
-    })
-    expect(backend.container.copyContentToContainer).toHaveBeenCalledExactlyOnceWith([
-      { content: Buffer.from('first'), mode: 0o755, target: '/tmp/caseyard-driver-test/driver' },
-    ])
-  })
-
-  test('failed installation does not publish a usable driver', async () => {
-    expect.hasAssertions()
-    backend.container.exec.mockResolvedValue({ ...empty, exitCode: 1, output: '', stderr: 'mktemp denied' })
-    await scoped(async (env) => {
-      await expect(installDriver(env, Buffer.from('executable'))).rejects.toThrow('mktemp denied')
-      await expect(env.snapshot(['/path'])).rejects.toThrow('installDriver')
-    })
-    expect(backend.container.copyContentToContainer).not.toHaveBeenCalled()
-  })
-
-  test('driver APIs reject use before installation', async () => {
-    expect.hasAssertions()
-    await scoped(async (env) => {
-      await expect(env.snapshot(['/file'])).rejects.toThrow('installDriver')
-      await expect(withTerminal(env, { args: ['tool'] }, undefined, noop)).rejects.toThrow('installDriver')
-    })
-    expect(backend.container.exec).not.toHaveBeenCalled()
-  })
+const makeMockBackend = (
+  onExecute: (command: Command) => Effect.Effect<Result>,
+  written: { bytes: Uint8Array; mode: number; path: string }[] = [],
+): GuestBackend => ({
+  execute: onExecute,
+  executeCleanup: onExecute,
+  readRaw: () => Effect.succeed(new Uint8Array()),
+  writeRaw: (path, bytes, mode) =>
+    Effect.sync(() => {
+      written.push({ bytes, mode, path })
+    }),
 })
 
-describe('static driver staging', () => {
-  test('stages exact bytes privately, makes them executable, and rejects a second install', async () => {
-    expect.hasAssertions()
-    await driverScoped(async (env) => {
-      await expect(installDriver(env, Buffer.from('other'))).rejects.toThrow('already installed')
-    })
-    expect(backend.container.copyContentToContainer).toHaveBeenCalledWith([
-      { content: Buffer.from('executable'), mode: 0o755, target: '/tmp/caseyard-driver-test/driver' },
-    ])
-    expect(backend.container.exec.mock.calls.some(([args]) => args[0] === 'chmod')).toBe(false)
-  })
+describe('guest driver installation and protocol', () => {
+  it.effect('stages driver executable with mode 0755 and rejects empty or duplicate installs', () =>
+    Effect.gen(function* () {
+      const written: { bytes: Uint8Array; mode: number; path: string }[] = []
+      const env = yield* makeGuestEnvironment(
+        makeMockBackend(
+          (command) =>
+            command.args[0] === 'mktemp'
+              ? Effect.succeed({ ...empty, stdout: '/tmp/caseyard-guest-driver-test123\n' })
+              : Effect.succeed(empty),
+          written,
+        ),
+      )
 
-  test('empty driver bytes fail before staging', async () => {
-    expect.hasAssertions()
-    await scoped(async (env) => {
-      await expect(installDriver(env, Buffer.alloc(0))).rejects.toBeInstanceOf(TypeError)
-    })
-    expect(backend.container.exec).not.toHaveBeenCalled()
-  })
-})
+      const emptyErr = yield* Effect.flip(installDriver(env, new Uint8Array()))
+      expect(emptyErr).toBeInstanceOf(ValidationError)
 
-describe('terminal options', () => {
-  test.each([
-    { rows: 0 },
-    { columns: 65_536 },
-    { rows: 0.5 },
-    { timeout: 0 },
-    { timeout: Number.NaN },
-    { timeout: 61 },
-  ])('invalid terminal options fail before start %j', async (options) => {
-    expect.hasAssertions()
-    await scoped(async (env) => {
-      await expect(withTerminal(env, { args: ['tool'] }, options, noop)).rejects.toBeInstanceOf(TypeError)
-    })
-    expect(backend.container.exec).not.toHaveBeenCalled()
-  })
+      const driverBytes = new Uint8Array([127, 69, 76, 70])
+      yield* installDriver(env, driverBytes)
+      expect(written).toHaveLength(1)
+      expect(written[0]).toMatchObject({
+        mode: 0o755,
+        path: '/tmp/caseyard-guest-driver-test123/driver',
+      })
+      expect(written[0]?.bytes).toStrictEqual(driverBytes)
+
+      const dupErr = yield* Effect.flip(installDriver(env, driverBytes))
+      expect(dupErr).toBeInstanceOf(DriverInstallationError)
+    }),
+  )
+
+  it.effect('rejects snapshot before driver installation and rejects malformed driver JSON/protocol', () =>
+    Effect.gen(function* () {
+      const uninitialized = yield* makeGuestEnvironment(makeMockBackend(() => Effect.succeed(empty)))
+      const missingDriver = yield* Effect.flip(uninitialized.snapshot(['/a']))
+      expect(missingDriver).toBeInstanceOf(DriverInstallationError)
+
+      const badJsonEnv = yield* makeGuestEnvironment(
+        makeMockBackend((command) =>
+          command.args[0] === 'mktemp'
+            ? Effect.succeed({ ...empty, stdout: '/tmp/caseyard-guest-driver-json\n' })
+            : Effect.succeed({ exitCode: 0, stderr: 'stderr detail', stdout: 'not-json' }),
+        ),
+      )
+      yield* badJsonEnv.installDriver(new Uint8Array([1]))
+      const jsonErr = yield* Effect.flip(badJsonEnv.snapshot(['/a']))
+      expect(jsonErr).toBeInstanceOf(DriverJsonError)
+
+      const badEnvelopeEnv = yield* makeGuestEnvironment(
+        makeMockBackend((command) =>
+          command.args[0] === 'mktemp'
+            ? Effect.succeed({ ...empty, stdout: '/tmp/caseyard-guest-driver-proto\n' })
+            : Effect.succeed({ exitCode: 0, stderr: '', stdout: '{"ok":true}' }),
+        ),
+      )
+      yield* badEnvelopeEnv.installDriver(new Uint8Array([1]))
+      const protoErr = yield* Effect.flip(badEnvelopeEnv.snapshot(['/a']))
+      expect(protoErr).toBeInstanceOf(DriverProtocolError)
+    }),
+  )
 })

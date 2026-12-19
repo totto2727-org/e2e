@@ -1,269 +1,243 @@
-// oxlint-disable-next-line rules/no-node-imports -- Container file paths always use POSIX dirname, including on Windows hosts.
-import nodePath from 'node:path'
-// oxlint-disable-next-line rules/no-node-imports -- The abortable pipeline connects Testcontainers' archive stream to tar-stream and forwards native stream errors.
-import { pipeline } from 'node:stream/promises'
+import { Array, Context, Effect, Predicate, String } from 'effect'
+import type { Scope } from 'effect'
 
-import { Cause, Predicate, String } from 'effect'
-import tar from 'tar-stream'
-import type { StartedTestContainer } from 'testcontainers'
-
-import { untilCancelled } from './cancellation.ts'
-import { registerDriverWriter, registerDriverCleanup } from './driver.ts'
-import { DockerError, dockerFailure } from './errors.ts'
-import { ExecutionError } from './execution-error.ts'
+import { makeDriverState, stageAndInstallDriver } from './driver.ts'
+import type { DriverHost } from './driver.ts'
+import type { DriverError } from './errors/driver-error.ts'
+import type { DriverInstallationError } from './errors/driver-installation-error.ts'
+import type { DriverJsonError } from './errors/driver-json-error.ts'
+import type { DriverProtocolError } from './errors/driver-protocol-error.ts'
+import type { ExecutionError } from './errors/execution-error.ts'
+import type { TerminalError } from './errors/terminal-error.ts'
+import { UnkernelError } from './errors/unkernel-error.ts'
+import { ValidationError } from './errors/validation-error.ts'
+import { decodeNonEmptyNulFreeString, decodeNulFreeString, parseEnvironmentEntry } from './schema.ts'
 import { captureSnapshot } from './snapshot.ts'
 import type { FilesystemSnapshot } from './snapshot.ts'
+import { openTerminalSession } from './terminal.ts'
+import type { TerminalOperationError, TerminalOptions, TerminalSession } from './terminal.ts'
 
 export type PathKind = 'missing' | 'file' | 'directory' | 'symlink' | 'other'
 
 export interface Command {
-  args: Readonly<string[]>
+  args: string[]
   workingDir?: string
-  env?: Readonly<string[]>
+  env?: string[]
 }
+
 export interface Result {
   exitCode: number
   stdout: string
   stderr: string
 }
-export interface PartialResult {
-  stdout: string
-  stderr: string
-  exitCode?: never
+
+export interface PreparedCommand {
+  args: string[]
+  workingDir?: string
+  env: Record<string, string>
 }
 
-const text = (value: unknown, description: string): void => {
-  if (!Predicate.isString(value) || value.includes('\0')) {
-    // oxlint-disable-next-line rules/require-tagged-error -- The public command and file APIs reject invalid strings with TypeError.
-    throw new TypeError(`${description} must be a NUL-free string`)
-  }
-}
-const pathValue = (path: string): void => {
-  text(path, 'Path')
-  if (!path) {
-    // oxlint-disable-next-line rules/require-tagged-error -- The public file methods reject empty paths with TypeError before invoking Docker.
-    throw new TypeError('Path must not be empty')
-  }
-}
-export const validateCommand = (command: Command): void => {
-  const args: Readonly<unknown[]> = command.args
-  if (!Array.isArray(args) || !Predicate.isString(args[0]) || !args[0]) {
-    // oxlint-disable-next-line rules/require-tagged-error -- The public command API rejects invalid argv with TypeError before invoking Docker.
-    throw new TypeError('Command requires a nonempty executable')
-  }
-  Iterator.from(args).forEach((arg) => {
-    text(arg, 'Argument')
-  })
-  // oxlint-disable-next-line rules/prefer-is-nullish -- JavaScript callers may omit workingDir, but an explicit null must fail string validation.
-  if (Predicate.isNotUndefined(command.workingDir)) {
-    text(command.workingDir, 'Working directory')
-  }
-  Iterator.from(command.env ?? []).forEach((entry) => {
-    text(entry, 'Environment entry')
-  })
+export interface EnvironmentService {
+  run: (command: Command) => Effect.Effect<Result, ExecutionError | ValidationError>
+  writeFile: (path: string, bytes: Uint8Array) => Effect.Effect<void, UnkernelError | ExecutionError | ValidationError>
+  readFile: (path: string) => Effect.Effect<Uint8Array, UnkernelError | ValidationError>
+  pathKind: (path: string) => Effect.Effect<PathKind, UnkernelError | ExecutionError | ValidationError>
+  readSymlink: (path: string) => Effect.Effect<string, UnkernelError | ExecutionError | ValidationError>
+  installDriver: (
+    executable: Uint8Array,
+  ) => Effect.Effect<void, DriverInstallationError | ExecutionError | UnkernelError | ValidationError>
+  snapshot: (
+    paths: string[],
+  ) => Effect.Effect<
+    FilesystemSnapshot,
+    DriverError | DriverInstallationError | DriverJsonError | DriverProtocolError | ExecutionError | ValidationError
+  >
+  makeTerminal: (
+    command: Command,
+    options?: TerminalOptions,
+  ) => Effect.Effect<TerminalSession, TerminalOperationError, Scope.Scope>
+  withTerminal: <A, E, R>(
+    command: Command,
+    options: TerminalOptions | undefined,
+    action: (terminal: TerminalSession) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | TerminalOperationError, R>
 }
 
-export const parseEnvironmentEntry = (entry: string): [string, string] => {
-  const [name = '', ...values] = entry.split('=')
-  if (!name || !values.length) {
-    // oxlint-disable-next-line rules/require-tagged-error -- The public command API rejects malformed environment entries with TypeError.
-    throw new TypeError('Environment entries must use NAME=value')
-  }
-  return [name, values.join('=')]
-}
+export class Environment extends Context.Service<Environment, EnvironmentService>()(
+  '@totto2727/caseyard/Environment',
+) {}
 
-export type Environment = Readonly<{
-  signal: AbortSignal
-  run: (command: Command) => Promise<Result>
-  writeFile: (path: string, bytes: Uint8Array) => Promise<void>
-  readFile: (path: string) => Promise<Buffer>
-  pathKind: (path: string) => Promise<PathKind>
-  readSymlink: (path: string) => Promise<string>
-  snapshot: (paths: Readonly<string[]>) => Promise<FilesystemSnapshot>
-}>
-
-const closeLateArchive = async (copying: Promise<NodeJS.ReadableStream>): Promise<void> => {
-  try {
-    const stream = await copying
-    if ('destroy' in stream && Predicate.isFunction(stream.destroy)) {
-      // oxlint-disable-next-line typescript/no-unsafe-call -- The stream's optional destroy method has no public type.
-      stream.destroy()
-    }
-  } catch {
-    // The original error is already returned to the caller.
-  }
+export interface GuestBackend {
+  execute: (command: Command) => Effect.Effect<Result, ExecutionError | ValidationError>
+  executeCleanup: (command: Command) => Effect.Effect<Result, ExecutionError | ValidationError>
+  writeRaw: (path: string, bytes: Uint8Array, mode: number) => Effect.Effect<void, UnkernelError | ValidationError>
+  readRaw: (path: string) => Effect.Effect<Uint8Array, UnkernelError | ValidationError>
 }
 
 const regularFileMode = 0o644
 const driverFileMode = 0o755
 const successfulExitCode = 0
 const falsePredicateExitCode = 1
-const readlinkTerminator = '\n'
-const readlinkTargetStart = 0
-export const minimumApplicationExitCode = 0
+const rootSlashIndex = 0
+const startIndex = 0
+const slashStep = 1
+const trailingNewlineLength = 1
 
-const expectedArchiveFileCount = 1
-const observeArchiveEntries = (extract: ReturnType<typeof tar.extract>): { files: Buffer[]; invalid: boolean } => {
-  const observation: { files: Buffer[]; invalid: boolean } = { files: [], invalid: false }
-  extract.on('entry', (header, stream, next) => {
-    if (header.type !== 'file') {
-      observation.invalid = true
+export const posixDirname = (input: string): string => {
+  const trimmed = input.replace(/\/+$/u, '')
+  if (String.isEmpty(trimmed)) {
+    return input.startsWith('/') ? '/' : '.'
+  }
+  const slash = trimmed.lastIndexOf('/')
+  if (slash < rootSlashIndex) {
+    return '.'
+  }
+  if (slash === rootSlashIndex) {
+    return '/'
+  }
+  return trimmed.slice(startIndex, slash)
+}
+
+export const posixBasename = (input: string): string => {
+  const trimmed = input.replace(/\/+$/u, '')
+  if (String.isEmpty(trimmed)) {
+    return ''
+  }
+  const slash = trimmed.lastIndexOf('/')
+  return slash < rootSlashIndex ? trimmed : trimmed.slice(slash + slashStep)
+}
+
+export const validatePath = (path: string): Effect.Effect<string, ValidationError> =>
+  decodeNonEmptyNulFreeString(path, 'Path must be a nonempty NUL-free string')
+
+export const parseFileLocation = (path: string): Effect.Effect<{ directory: string; name: string }, ValidationError> =>
+  Effect.gen(function* () {
+    const valid = yield* validatePath(path)
+    const name = posixBasename(valid)
+    if (!name || name === '.' || name === '..' || valid.endsWith('/')) {
+      return yield* new ValidationError({ message: 'Expected a file path' })
     }
-    const chunks: Buffer[] = []
-    stream.on('data', (chunk: unknown) => {
-      if (!(chunk instanceof Uint8Array)) {
-        extract.destroy(new DockerError('Expected archive byte stream'))
-        return
-      }
-      chunks.push(Buffer.from(chunk))
-    })
-    stream.on('error', (error: Error) => {
-      extract.destroy(error)
-    })
-    stream.on('end', () => {
-      observation.files.push(Buffer.concat(chunks))
-      next()
-    })
+    return { directory: posixDirname(valid), name }
   })
-  return observation
-}
 
-const readArchiveFile = async (archive: NodeJS.ReadableStream, signal: AbortSignal): Promise<Buffer> => {
-  const extract = tar.extract()
-  const observation = observeArchiveEntries(extract)
-  try {
-    await pipeline(archive, extract, { signal })
-    const [file] = observation.files
-    if (observation.invalid || observation.files.length !== expectedArchiveFileCount || Predicate.isNullish(file)) {
-      throw new DockerError('Expected one regular file in Docker archive')
+export const prepareCommand = (command: Command): Effect.Effect<PreparedCommand, ValidationError> =>
+  Effect.gen(function* () {
+    const rawArgs: unknown = command.args
+    if (!globalThis.Array.isArray(rawArgs) || Array.isReadonlyArrayEmpty(rawArgs)) {
+      return yield* new ValidationError({ message: 'Command requires a nonempty executable' })
     }
-    return file
-  } catch (error) {
-    signal.throwIfAborted()
-    throw error
-  }
-}
+    const items: unknown[] = rawArgs
+    const [executable, ...rest] = items
+    const validExecutable = yield* decodeNonEmptyNulFreeString(executable, 'Command requires a nonempty executable')
+    const validRest = yield* Effect.forEach(rest, (arg) =>
+      decodeNulFreeString(arg, 'Argument must be a NUL-free string'),
+    )
+    const workingDir = Predicate.isNullish(command.workingDir)
+      ? undefined
+      : yield* decodeNonEmptyNulFreeString(command.workingDir, 'Working directory must be a nonempty NUL-free string')
+    const envPairs = yield* Effect.forEach(command.env ?? [], (entry) => parseEnvironmentEntry(entry))
+    return {
+      args: [validExecutable, ...validRest],
+      env: Object.fromEntries(envPairs),
+      ...(Predicate.isNullish(workingDir) ? undefined : { workingDir }),
+    }
+  })
 
-export class DockerEnvironment implements Environment {
-  private container: StartedTestContainer
-  public signal: AbortSignal
+export const makeGuestEnvironment = (backend: GuestBackend): Effect.Effect<EnvironmentService> =>
+  Effect.gen(function* () {
+    const driverState = yield* makeDriverState()
 
-  public constructor(container: StartedTestContainer, signal: AbortSignal) {
-    this.container = container
-    this.signal = signal
-    registerDriverWriter(this, async (path, bytes) => {
-      await this.write(path, bytes, driverFileMode)
-    })
-    registerDriverCleanup(this, async (command, cleanupSignal) => this.execute(command, cleanupSignal))
-  }
+    const probe = (
+      flag: string,
+      path: string,
+    ): Effect.Effect<boolean, UnkernelError | ExecutionError | ValidationError> =>
+      Effect.gen(function* () {
+        yield* validatePath(path)
+        const result = yield* backend.execute({ args: ['test', flag, path] })
+        if (result.exitCode !== successfulExitCode && result.exitCode !== falsePredicateExitCode) {
+          return yield* new UnkernelError({ message: `Path probe failed: ${JSON.stringify(result)}` })
+        }
+        return result.exitCode === successfulExitCode
+      })
 
-  public async snapshot(paths: Readonly<string[]>): Promise<FilesystemSnapshot> {
-    this.signal.throwIfAborted()
-    return captureSnapshot(this, paths)
-  }
+    const assertWritablePath = (
+      filePath: string,
+    ): Effect.Effect<void, UnkernelError | ExecutionError | ValidationError> =>
+      Effect.gen(function* () {
+        yield* validatePath(filePath)
+        const exists = yield* probe('-d', posixDirname(filePath))
+        if (!exists) {
+          yield* new UnkernelError({ message: `Parent directory does not exist: ${filePath}` })
+        }
+      })
 
-  public async run(command: Command): Promise<Result> {
-    return this.execute(command, this.signal)
-  }
+    const driverHost: DriverHost = {
+      run: backend.execute,
+      runCleanup: backend.executeCleanup,
+      state: driverState,
+      writeExecutable: (filePath, bytes) => backend.writeRaw(filePath, bytes, driverFileMode),
+    }
 
-  private async execute(command: Command, signal: AbortSignal): Promise<Result> {
-    validateCommand(command)
-    const env = Object.fromEntries((command.env ?? []).map((entry) => parseEnvironmentEntry(entry)))
-    try {
-      signal.throwIfAborted()
-      const result = await untilCancelled(
-        this.container.exec([...command.args], {
-          ...(Predicate.isNullish(command.workingDir) ? undefined : { workingDir: command.workingDir }),
-          env,
+    const service: EnvironmentService = {
+      installDriver: (executable) => stageAndInstallDriver(driverHost, executable),
+      makeTerminal: (command, options) =>
+        prepareCommand(command).pipe(Effect.andThen(openTerminalSession(driverHost, command, options))),
+      pathKind: (path) =>
+        Effect.gen(function* () {
+          if (yield* probe('-L', path)) {
+            return 'symlink'
+          }
+          if (yield* probe('-f', path)) {
+            return 'file'
+          }
+          if (yield* probe('-d', path)) {
+            return 'directory'
+          }
+          if (!(yield* probe('-e', path))) {
+            return 'missing'
+          }
+          return 'other'
         }),
-        signal,
-      )
-      if (!Number.isInteger(result.exitCode) || result.exitCode < minimumApplicationExitCode) {
-        throw new DockerError('Testcontainers did not report an application exit code')
-      }
-      return { exitCode: result.exitCode, stderr: result.stderr, stdout: result.stdout }
-    } catch (error) {
-      // Testcontainers exposes output only after exec succeeds, never on rejection.
-      const cause: unknown = signal.aborted ? signal.reason : dockerFailure(error)
-      throw new ExecutionError(
-        { stderr: '', stdout: '' },
-        error instanceof DockerError && !signal.aborted ? error : cause,
-      )
+      readFile: (path) => backend.readRaw(path),
+      readSymlink: (path) =>
+        Effect.gen(function* () {
+          yield* validatePath(path)
+          const result = yield* backend.execute({ args: ['readlink', '--', path] })
+          if (
+            result.exitCode !== successfulExitCode ||
+            String.isNonEmpty(result.stderr) ||
+            !result.stdout.endsWith('\n')
+          ) {
+            return yield* new UnkernelError({ message: `Symbolic link read failed: ${JSON.stringify(result)}` })
+          }
+          return result.stdout.slice(startIndex, -trailingNewlineLength)
+        }),
+      run: (command) => backend.execute(command),
+      snapshot: (paths) => captureSnapshot(driverHost, paths),
+      withTerminal: (command, options, action) =>
+        Effect.scoped(service.makeTerminal(command, options).pipe(Effect.flatMap(action))),
+      writeFile: (path, bytes) =>
+        assertWritablePath(path).pipe(Effect.andThen(backend.writeRaw(path, bytes, regularFileMode))),
     }
-  }
 
-  public async writeFile(path: string, bytes: Uint8Array): Promise<void> {
-    await this.write(path, bytes, regularFileMode)
-  }
+    return service
+  })
 
-  private async write(filePath: string, bytes: Uint8Array, mode: number): Promise<void> {
-    pathValue(filePath)
-    this.signal.throwIfAborted()
-    if (!(await this.probe('-d', nodePath.posix.dirname(filePath)))) {
-      throw new Cause.NoSuchElementError(`Parent directory does not exist: ${filePath}`)
-    }
-    try {
-      await untilCancelled(
-        this.container.copyContentToContainer([{ content: Buffer.from(bytes), mode, target: filePath }]),
-        this.signal,
-      )
-    } catch (error) {
-      throw this.signal.aborted ? this.signal.reason : dockerFailure(error)
-    }
-  }
+export const installDriver = (
+  environment: EnvironmentService,
+  executable: Uint8Array,
+): Effect.Effect<void, DriverInstallationError | ExecutionError | UnkernelError | ValidationError> =>
+  environment.installDriver(executable)
 
-  public async readFile(path: string): Promise<Buffer> {
-    pathValue(path)
-    this.signal.throwIfAborted()
-    const copying = this.container.copyArchiveFromContainer(path)
-    const readArchive = async (): Promise<NodeJS.ReadableStream> => {
-      try {
-        return await untilCancelled(copying, this.signal)
-      } catch (error) {
-        // A response that arrives after cancellation is still ours to close.
-        void closeLateArchive(copying)
-        this.signal.throwIfAborted()
-        throw dockerFailure(error)
-      }
-    }
-    return readArchiveFile(await readArchive(), this.signal)
-  }
+export const makeTerminal = (
+  environment: EnvironmentService,
+  command: Command,
+  options?: TerminalOptions,
+): Effect.Effect<TerminalSession, TerminalOperationError, Scope.Scope> => environment.makeTerminal(command, options)
 
-  private async probe(flag: string, path: string): Promise<boolean> {
-    pathValue(path)
-    const result = await this.run({ args: ['test', flag, path] })
-    if (result.exitCode !== successfulExitCode && result.exitCode !== falsePredicateExitCode) {
-      throw new DockerError(`Path probe failed: ${JSON.stringify(result)}`)
-    }
-    return result.exitCode === successfulExitCode
-  }
-
-  public async pathKind(path: string): Promise<PathKind> {
-    if (await this.probe('-L', path)) {
-      return 'symlink'
-    }
-    if (await this.probe('-f', path)) {
-      return 'file'
-    }
-    if (await this.probe('-d', path)) {
-      return 'directory'
-    }
-    if (!(await this.probe('-e', path))) {
-      return 'missing'
-    }
-    return 'other'
-  }
-
-  public async readSymlink(path: string): Promise<string> {
-    pathValue(path)
-    const result = await this.run({ args: ['readlink', '--', path] })
-    if (
-      result.exitCode !== successfulExitCode ||
-      String.isNonEmpty(result.stderr) ||
-      !result.stdout.endsWith(readlinkTerminator)
-    ) {
-      throw new DockerError(`Symbolic link read failed: ${JSON.stringify(result)}`)
-    }
-    return result.stdout.slice(readlinkTargetStart, -readlinkTerminator.length)
-  }
-}
+export const withTerminal = <A, E, R>(
+  environment: EnvironmentService,
+  spec: { command: Command; options?: TerminalOptions },
+  action: (terminal: TerminalSession) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | TerminalOperationError | TerminalError, R> =>
+  environment.withTerminal(spec.command, spec.options, action)

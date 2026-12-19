@@ -16,7 +16,11 @@ export default defineConfig({
       },
       check: { cache, command: 'just check' },
       ci: { command: '', dependsOn: ['check', 'build', 'test'] },
-      e2e: { cache: false, command: 'just e2e' },
+      e2e: {
+        cache,
+        command: 'just e2e',
+        dependsOn: ['@totto2727/caseyard-go#build:guest-driver', '@totto2727/caseyard-unkernel#build:release'],
+      },
       test: {
         cache,
         command: 'just test',

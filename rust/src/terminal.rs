@@ -334,7 +334,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_terminal_options_fail_before_driver_or_docker() -> Result<(), Error> {
+    async fn invalid_terminal_options_fail_before_driver_or_host() -> Result<(), Error> {
         let env = crate::tests::disconnected_environment()?;
         for options in [
             TerminalOptions {
@@ -417,7 +417,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_cancellation_releases_queued_operations_without_docker() -> Result<(), Error> {
+    async fn session_cancellation_releases_queued_operations_without_host() -> Result<(), Error> {
         let env = crate::tests::disconnected_environment()?;
         let session = Arc::new(Session {
             cancel: env.cancel.child_token(),

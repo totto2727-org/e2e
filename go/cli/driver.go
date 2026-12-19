@@ -19,7 +19,7 @@ func (e *Environment) InstallDriver(binary []byte) (err error) {
 	if e.driverPath != "" {
 		return errors.New("environment driver is already installed")
 	}
-	created, err := e.Run(Command{Args: []string{"mktemp", "-d", "/tmp/caseyard-driver-XXXXXXXX"}})
+	created, err := e.Run(Command{Args: []string{"mktemp", "-d", "/tmp/caseyard-guest-driver-XXXXXXXX"}})
 	if err != nil {
 		return err
 	}
@@ -27,7 +27,7 @@ func (e *Environment) InstallDriver(binary []byte) (err error) {
 		return fmt.Errorf("create driver directory: exit=%d stderr=%q", created.ExitCode, created.Stderr)
 	}
 	directory := strings.TrimSuffix(created.Stdout, "\n")
-	if !strings.HasPrefix(directory, "/tmp/caseyard-driver-") || path.Dir(directory) != "/tmp" || strings.ContainsAny(directory, "\x00\n\r") {
+	if !strings.HasPrefix(directory, "/tmp/caseyard-guest-driver-") || path.Dir(directory) != "/tmp" || strings.ContainsAny(directory, "\x00\n\r") {
 		return errors.New("driver installation returned an invalid private directory")
 	}
 	defer func() {
