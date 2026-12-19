@@ -1,10 +1,9 @@
 # Caseyard
 
 Libraries for CLI end-to-end tests in disposable Linux guests powered by NixOS EROFS and `unkernel-rs`.
-Define tests with your language's standard framework.
-Use Caseyard for VM cloning, command, and file operations.
+Write tests with your language's standard framework; use Caseyard for VM cloning, command execution, file transfer, snapshots, and PTY sessions.
 
-## Choose an implementation
+## Language guides
 
 | Language   | Usage and API                                                                                   | Test framework   |
 | ---------- | ----------------------------------------------------------------------------------------------- | ---------------- |
@@ -13,133 +12,68 @@ Use Caseyard for VM cloning, command, and file operations.
 | TypeScript | [Usage](./typescript/README.md#usage) · [API](./typescript/README.md#values-and-operations)     | `@effect/vitest` |
 | Rust       | [Usage and API](./rust/README.md#public-api)                                                    | Tokio tests      |
 
-## Prerequisites and setup
+## Prerequisites
 
-- Nix (for building or fetching NixOS EROFS images) and the `caseyard-host-driver-unkernel` host binary (`unkernel/`).
-- By default, Caseyard pins [`totto2727-org/unkernel-nixos`](https://github.com/totto2727-org/unkernel-nixos) `v0.2.1` (`nixos-kw-init-slim`), which boots as non-root `user` in `/home/user` with passwordless `sudo` and `nix` available.
-- Built EROFS images and warmed-up live RAM snapshots (`.ukram`) are cached by deterministic SHA-256 input hash; each test case clones a clean VM from the snapshot (~60 ms).
-- The language-independent cache, cloning, and lifecycle contract is specified in [unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl).
-- The runtime and dependencies in your language guide above.
+- Nix (to build or fetch NixOS EROFS images) and `caseyard-host-driver-unkernel` (`unkernel/`).
+- Defaults to pinned [`totto2727-org/unkernel-nixos`](https://github.com/totto2727-org/unkernel-nixos) `v0.2.1` (`nixos-kw-init-slim`), booting as non-root `user` in `/home/user` with passwordless `sudo` and `nix`.
+- Built EROFS images and warmed-up `.ukram` snapshots are cached by deterministic SHA-256 input hash; each test clones a clean VM (~60 ms).
+- Guest tools required by file/path APIs: `test` (`-e`, `-L`, `-f`, `-d`), `readlink --`, `tar --no-same-owner`, and an existing parent directory for writes.
+- Optional snapshots and terminal sessions require a caller-supplied static Linux guest driver; see [docs/driver.md](./docs/driver.md).
+- Go, Haskell, and Rust libraries do not require JavaScript tools.
 
-| Image requirement                  | When needed          |
-| ---------------------------------- | -------------------- |
-| `test` with `-e`, `-L`, `-f`, `-d` | Path kinds           |
-| `readlink` with `--` support       | Literal link targets |
-| `tar` with `--no-same-owner`       | File transfers       |
-| An existing parent directory       | File transfers       |
+## Shared contract
 
-Use the setup instructions in your language guide.
-The Go, Haskell, and Rust libraries do not require JavaScript tools.
+Caseyard provides disposable cloned VMs, argv execution, file/path/snapshot/PTY observations, and scoped cleanup.
+Callers and test frameworks own test discovery, scheduling, assertions, shell syntax, and application readiness checks.
+Caseyard does not mount the host workspace or mutate cached EROFS/snapshot artifacts.
 
-### Static driver for snapshots and terminals
-
-Snapshots and terminals also require a caller-supplied static Linux driver.
-Follow [driver setup](./docs/driver.md) to build it for the guest architecture and install it inside each environment scope.
-Command and file APIs do not require the driver.
-
-## Purpose and boundaries
-
-Keep application workflows and assertions in your tests.
-
-| Caseyard provides                                  | Caller or test framework provides                           |
-| -------------------------------------------------- | ----------------------------------------------------------- |
-| A fresh guest VM cloned from a cached `.ukram`     | Test discovery, scheduling, and reporting                   |
-| Argv execution and observable output or file state | An explicit shell when shell syntax is needed               |
-| Scoped resources and cleanup attempts              | Application readiness checks and application-specific state |
-
-Caseyard does not mount the host workspace or mutate the cached EROFS/snapshot artifacts.
-
-## Shared values
-
-| Value                                 | Contract                                                                                                  |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Test scope                            | One ordinary test body owns the environment lifetime.                                                     |
-| Command                               | Nonempty argv and executable, with optional working directory and environment entries. No implicit shell. |
-| Arguments, directory, and environment | Preserve argument boundaries, empty argument values, and environment values. Reject NUL before execution. |
-| Result                                | Exit code and separate stdout/stderr. Order is preserved within each stream, not between streams.         |
-| Environment                           | Command and file operations for one cloned guest VM.                                                      |
-
-File APIs preserve exact bytes.
-Language guides define command-output decoding and partial-output limits.
-A nonzero application exit is a result.
-Infrastructure failure, cancellation, or deadline expiry is an error without a valid exit code.
-Whole-scope cancellation can propagate a framework exception instead of returning an outcome.
-
-## Shared operations
-
-The names below identify behavior.
-Language-specific spellings are in the language guides.
+### Values and operations
 
 | Operation          | Contract                                                                                                         |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------- |
 | With environment   | Prepare or reuse the cached NixOS EROFS + `.ukram` snapshot, clone a fresh guest VM, and close it at scope exit. |
-| Run command        | Return the exit code and separate output streams.                                                                |
-| Write file         | Copy exact bytes with mode `0644`. The parent directory must exist.                                              |
-| Read file          | Return exact file bytes.                                                                                         |
-| Path kind          | Return missing, physical file, physical directory, symbolic link, or other. Inspect links before their targets.  |
-| Read symbolic link | Return the literal target without resolution or normalization. A dangling target is valid.                       |
+| Run command        | Nonempty argv (no implicit shell, reject NUL), optional cwd/env. Returns exit code and separate stdout/stderr.   |
+| Write / Read file  | Exact bytes; writes use mode `0644` and require an existing parent directory.                                    |
+| Path kind          | `missing`, physical `file`, physical `directory`, `symlink`, or `other` (inspect links before targets).          |
+| Read symbolic link | Literal link target without resolution or normalization (dangling targets are valid).                            |
 
-Use the framework's standard equality matcher for command results, file bytes, path kinds, and snapshot values.
-Caseyard returns observations and infrastructure errors, not assertion failures.
+A nonzero application exit is a normal result; infrastructure failure, cancellation, or deadline expiry is an error without an exit code.
 Path-probe exit codes other than `0` or `1` are errors, not evidence of absence.
 
 ### File-state snapshots
 
-For tests that compare selected paths before and after an application operation.
-Pass captured values to native equality matchers, or use [Vitest's saved snapshots](https://vitest.dev/guide/snapshot.html) for a version-controlled baseline.
-Caseyard does not implement snapshot storage, serializers, or update commands.
+Capture selected paths before/after a CLI operation for native equality or framework snapshots (e.g. Vitest).
 
-| Aspect         | Contract                                                                                                                                             |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Selected paths | Explicit paths distinguish missing, physical file, physical directory, and symbolic link.                                                            |
-| Compared state | Exact file bytes and literal link-target bytes, including dangling links.                                                                            |
-| Representation | Values in deterministic path order, suitable for native equality and diff reporting. JSON whitespace and equivalent resolved links can still differ. |
-| Exclusions     | No recursion or metadata comparison. Add each descendant path that matters.                                                                          |
-| Read failures  | Permission errors, read failures, and unsupported path kinds fail capture, not record absence.                                                       |
-| Mutation       | Capture does not change expected values or application content. Framework snapshot updates affect only the test baseline.                            |
-| Consistency    | Capture is not atomic across paths or concurrent writes. Synchronize the application before comparison.                                              |
+- Distinguishes `missing`, physical `file`, physical `directory`, and `symlink` with exact file bytes and literal link targets in deterministic path order.
+- No recursion or metadata comparison; add every descendant path that matters.
+- Permission errors, read failures, and unsupported path kinds fail capture rather than reporting `missing`.
+- Capture is not atomic across paths or concurrent writes; synchronize the application before snapshotting.
+
+Formal contract: [specs/driver-protocol.fsl](./specs/driver-protocol.fsl).
 
 ### Terminal sessions
 
-For tests that wait for output before sending input or checking intermediate file state.
-Use sequential session operations and bounded waits, not fixed sleeps for readiness.
+Run interactive or piped-stdin CLI sessions against a PTY with sequential operations and bounded waits (avoid fixed sleeps for readiness).
 
-| Aspect            | Contract                                                                                                                                                                  |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Startup           | Command argv, working directory, and environment apply to the child. Default geometry: 40 rows × 120 columns. Valid range: `1..65535`.                                    |
-| Channels          | Stdin and stderr use a PTY. Stdout is a separate byte stream. Terminal output can include echo and line-discipline effects. No cross-channel ordering guarantee.          |
-| Pipe input        | Optional finite stdin bytes followed by EOF. Reject interactive send in this mode. Report unread input after exit.                                                        |
-| Expect            | Match nonempty literal bytes across reads. Consume through each match with a separate cursor per channel. Retain trailing bytes.                                          |
-| Input             | Send raw bytes. Ctrl-C and Ctrl-D are not aliases for an API signal or transport closure.                                                                                 |
-| Resize            | Update geometry and send `SIGWINCH` to the application process group.                                                                                                     |
-| Signals           | Send `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, `SIGKILL`, `SIGUSR1`, or `SIGUSR2` to that process group.                                                                  |
-| Observations      | Cumulative raw bytes, running/exited/signaled status, and normalized termios. File assertions can run while the child is running.                                         |
-| Restoration       | Ignore kernel bookkeeping and equivalent standard baud-rate encodings, but retain other mode/rate differences. A running observation is not proof of restoration at exit. |
-| Screen and cursor | Assert application-specific restoration against raw ANSI bytes in the consumer test.                                                                                      |
-| Timeouts          | Finite, positive, at most 60 seconds. The default 50-second watchdog does not extend the environment budget.                                                              |
-| Scope exit        | Attempt to stop the process group, reap the child, and remove session resources. Language guides define cancellation and partial-output limits.                           |
+- **Startup**: inherits command `argv`, working directory, and env. Default geometry `40×120` (valid `1..65535`); default timeout `50s` (valid `(0, 60]`, does not extend the environment budget).
+- **Channels**: `stdin`/`stderr` use a PTY; `stdout` is a separate pipe. No cross-channel ordering guarantee.
+- **Pipe input**: optional finite `stdin` bytes + EOF; rejects `send` in this mode and reports `unreadInput` after exit.
+- **Operations**: `observe`, `expect` (nonempty literal bytes, per-channel cursor), `send` (raw bytes; Ctrl-C/Ctrl-D are literal), `resize` (`SIGWINCH`), `signal` (`SIGINT|SIGTERM|SIGHUP|SIGQUIT|SIGKILL|SIGUSR1|SIGUSR2`), `wait`, and idempotent `close`.
+- **Observations**: cumulative raw bytes, `running`/`exited`/`signaled` status, and normalized termios (ignoring kernel `PENDIN` and equal standard `CIBAUD`). Screen/cursor restoration assertions remain caller-owned.
+- **Cleanup**: scope exit stops the process group, reaps the child, and removes session resources; guest VM teardown is the final boundary.
 
-Guest VM teardown is the final process boundary after cancellation or transport failure.
+Formal contract: [specs/pty-session.fsl](./specs/pty-session.fsl).
 
-## Lifecycle, deadlines, and cancellation
+## Lifecycle, deadlines, and host daemon
 
-| Boundary              | Contract                                                                                                                   |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Operation budget      | One minute, starting before guest open. Shared by all case operations. Does not bound arbitrary caller code.               |
-| Image cache           | Deterministic SHA-256 hash cache for NixOS EROFS and warmed-up `.ukram` snapshots; defaults to pinned `unkernel-nixos`.    |
-| Guest VM              | Clone a fresh instance from the cached `.ukram` snapshot, defaulting to non-root `user` in `/home/user` with `sudo`/`nix`. |
-| Scheduling            | The test framework owns scheduling. Caseyard adds no suite-wide concurrency limit.                                         |
-| Completion or failure | Close the cloned VM under a fresh 30-second cleanup budget and preserve cached artifacts.                                  |
-| Cancellation recovery | Stop awaiting host responses locally and tear down the cloned VM at scope exit.                                            |
-
-## Host daemon (`caseyard-host-driver-unkernel`)
-
-All four language libraries communicate with the shared `caseyard-host-driver-unkernel` NDJSON stdio host daemon (`unkernel/`).
-See [unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl) for the formal specification of cache locking, snapshot cloning, concurrent `exec`, and cancellation.
+- **Operation budget**: 1 minute starting before guest open, shared across all operations in a scope (does not preempt arbitrary caller code).
+- **Scheduling**: owned by the test framework; Caseyard adds no suite-wide concurrency limit.
+- **Cleanup**: closes the cloned VM under a fresh 30-second budget on completion, failure, or cancellation, preserving cached artifacts.
+- **Host daemon**: all four libraries talk to `caseyard-host-driver-unkernel` (`unkernel/`) over NDJSON stdio; see [docs/specs/unkernel-backend.fsl](./docs/specs/unkernel-backend.fsl) for cache locking, snapshot cloning, concurrent `exec`, and cancellation.
 
 ## Development
 
-See [AGENTS.md](./AGENTS.md) for repository setup, toolchains, and validation.
+See [AGENTS.md](./AGENTS.md) for maintainer setup, toolchains, and validation.
 
 ## License
 
