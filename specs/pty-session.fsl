@@ -1,0 +1,299 @@
+// Formal specification of Caseyard's PTY terminal session state machine and I/O synchronization contract.
+// Mirrors:
+// - fixtures/pty/protocol.md
+// - go/internal/driver/driver.go and go/internal/driver/driver_linux.go
+
+@requirement("REQ-PTY-000", "PTY session lifecycle, geometry/timeout bounds, per-channel expect cursors, pipe/PTY stdin rules, and idempotent cleanup")
+spec PtySession {
+  const MAX_BUF = 8
+
+  type ChunkLen = 1..2
+  type BufferPos = 0..8
+
+  // Equivalence classes for geometry (valid: 1..65535, default: 40x120) and timeout (valid: (0, 60], default: 50s).
+  enum DimClass {
+    DimZero, DimValidMin, DimDefault, DimValidMax, DimOverflow
+  }
+
+  enum TimeoutClass {
+    TimeoutZero, TimeoutValid, TimeoutDefault, TimeoutOverflow
+  }
+
+  enum SessionState {
+    NotStarted, Running, Exited, Signaled, Closed
+  }
+
+  enum InputMode {
+    PtyStdin, PipeStdin
+  }
+
+  enum Channel {
+    ChStdout, ChTerminal
+  }
+
+  enum SignalKind {
+    SigInt, SigTerm, SigHup, SigQuit, SigKill, SigUsr1, SigUsr2, SigInvalid
+  }
+
+  def is_valid_dim(d: DimClass) =(d == DimValidMin or d == DimDefault or d == DimValidMax)
+  def is_valid_timeout(t: TimeoutClass) =(t == TimeoutValid or t == TimeoutDefault)
+
+  state {
+    session_state: SessionState,
+    input_mode: InputMode,
+    socket_open: Bool,
+    rows: DimClass,
+    cols: DimClass,
+    timeout_class: TimeoutClass,
+    stdout_len: BufferPos,
+    terminal_len: BufferPos,
+    stdout_cursor: BufferPos,
+    terminal_cursor: BufferPos,
+    pipe_unread_collected: Bool,
+    watchdog_fired: Bool,
+    last_op_ok: Bool,
+    last_has_observation: Bool
+  }
+
+  init {
+    session_state = NotStarted
+    input_mode = PtyStdin
+    socket_open = false
+    rows = DimDefault
+    cols = DimDefault
+    timeout_class = TimeoutDefault
+    stdout_len = 0
+    terminal_len = 0
+    stdout_cursor = 0
+    terminal_cursor = 0
+    pipe_unread_collected = false
+    watchdog_fired = false
+    last_op_ok = true
+    last_has_observation = false
+  }
+
+  @requirement("REQ-PTY-001", "Start spawns child and listens on socket only when argv, geometry (1..65535), and timeout (1..60s) are valid")
+  action start_session(
+  argv_valid: Bool,
+  req_rows: DimClass,
+  req_cols: DimClass,
+  req_timeout: TimeoutClass,
+  mode: InputMode
+  ) {
+    requires session_state == NotStarted
+    if argv_valid and is_valid_dim(req_rows) and is_valid_dim(req_cols) and is_valid_timeout(req_timeout) {
+      session_state = Running
+      input_mode = mode
+      socket_open = true
+      rows = req_rows
+      cols = req_cols
+      timeout_class = req_timeout
+      stdout_len = 0
+      terminal_len = 0
+      stdout_cursor = 0
+      terminal_cursor = 0
+      pipe_unread_collected = false
+      watchdog_fired = false
+      last_op_ok = true
+      last_has_observation = false
+    }
+
+    else {
+      last_op_ok = false
+      last_has_observation = false
+    }
+
+    ensures(session_state == Running) =>(socket_open and is_valid_dim(rows) and is_valid_dim(cols) and is_valid_timeout(timeout_class))
+  }
+
+  @requirement("REQ-PTY-002", "Running child may append raw bytes independently to stdout or terminal channels")
+  action child_produce_output(ch: Channel, count: ChunkLen) {
+    requires session_state == Running
+    requires(ch == ChStdout) =>(stdout_len + count <= MAX_BUF)
+    requires(ch == ChTerminal) =>(terminal_len + count <= MAX_BUF)
+    if ch == ChStdout {
+      stdout_len = stdout_len + count
+    }
+
+    else {
+      terminal_len = terminal_len + count
+    }
+
+    ensures stdout_len >= stdout_cursor and terminal_len >= terminal_cursor
+  }
+
+  @requirement("REQ-PTY-003", "Running child may exit normally or terminate by signal; watchdog kills process group on expiry")
+  action child_terminate(by_signal: Bool, from_watchdog: Bool) {
+    requires session_state == Running
+    requires from_watchdog => by_signal
+    if by_signal {
+      session_state = Signaled
+      watchdog_fired = from_watchdog
+    }
+
+    else {
+      session_state = Exited
+    }
+
+    ensures session_state == Exited or session_state == Signaled
+  }
+
+  @requirement("REQ-PTY-004", "Observe returns cumulative raw bytes, status, and termios without blocking; collects unread pipe input after exit")
+  action op_observe() {
+    requires session_state == Running or session_state == Exited or session_state == Signaled
+    if (session_state == Exited or session_state == Signaled) and input_mode == PipeStdin {
+      pipe_unread_collected = true
+    }
+
+    last_op_ok = true
+    last_has_observation = true
+    ensures last_op_ok and last_has_observation
+  }
+
+  @requirement("REQ-PTY-005", "Expect matches nonempty bytes at or after the channel cursor and advances only that channel's cursor")
+  action op_expect_match(ch: Channel, match_end: BufferPos, req_timeout: TimeoutClass) {
+    requires session_state == Running or session_state == Exited or session_state == Signaled
+    requires is_valid_timeout(req_timeout)
+    requires(ch == ChStdout) =>(match_end > stdout_cursor and match_end <= stdout_len)
+    requires(ch == ChTerminal) =>(match_end > terminal_cursor and match_end <= terminal_len)
+    if ch == ChStdout {
+      stdout_cursor = match_end
+    }
+
+    else {
+      terminal_cursor = match_end
+    }
+
+    if (session_state == Exited or session_state == Signaled) and input_mode == PipeStdin {
+      pipe_unread_collected = true
+    }
+
+    last_op_ok = true
+    last_has_observation = true
+    ensures last_op_ok and last_has_observation
+  }
+
+  @requirement("REQ-PTY-006", "Expect failure on timeout or premature exit leaves cursors unchanged and attaches the full observation")
+  action op_expect_fail() {
+    requires session_state == Running or session_state == Exited or session_state == Signaled
+    if (session_state == Exited or session_state == Signaled) and input_mode == PipeStdin {
+      pipe_unread_collected = true
+    }
+
+    last_op_ok = false
+    last_has_observation = true
+    ensures not last_op_ok and last_has_observation
+  }
+
+  @requirement("REQ-PTY-007", "Send writes literal bytes to PTY stdin only while running in PtyStdin mode; rejected for PipeStdin or after exit")
+  action op_send() {
+    requires session_state == Running or session_state == Exited or session_state == Signaled
+    if session_state == Running and input_mode == PtyStdin {
+      last_op_ok = true
+      last_has_observation = true
+    }
+
+    else {
+      last_op_ok = false
+      last_has_observation = false
+    }
+
+    ensures last_op_ok =>(session_state == Running and input_mode == PtyStdin)
+  }
+
+  @requirement("REQ-PTY-008", "Resize updates terminal geometry within 1..65535 and delivers SIGWINCH")
+  action op_resize(new_rows: DimClass, new_cols: DimClass) {
+    requires session_state == Running
+    if is_valid_dim(new_rows) and is_valid_dim(new_cols) {
+      rows = new_rows
+      cols = new_cols
+      last_op_ok = true
+      last_has_observation = true
+    }
+
+    else {
+      last_op_ok = false
+      last_has_observation = false
+    }
+
+    ensures is_valid_dim(rows) and is_valid_dim(cols)
+  }
+
+  @requirement("REQ-PTY-009", "Signal delivers only allowlisted signals to the child process group")
+  action op_signal(sig: SignalKind) {
+    requires session_state == Running
+    if sig != SigInvalid {
+      last_op_ok = true
+      last_has_observation = true
+    }
+
+    else {
+      last_op_ok = false
+      last_has_observation = false
+    }
+
+    ensures last_op_ok =>(sig != SigInvalid)
+  }
+
+  @requirement("REQ-PTY-010", "Wait returns final drained observation after child exit and collects unread pipe input")
+  action op_wait(req_timeout: TimeoutClass) {
+    requires session_state == Exited or session_state == Signaled
+    requires is_valid_timeout(req_timeout)
+    if input_mode == PipeStdin {
+      pipe_unread_collected = true
+    }
+
+    last_op_ok = true
+    last_has_observation = true
+    ensures last_op_ok and last_has_observation
+  }
+
+  @requirement("REQ-PTY-011", "Close stops the process group, reaps child, removes socket, and is idempotent on repeated calls")
+  action op_close() {
+    requires session_state != NotStarted
+    session_state = Closed
+    socket_open = false
+    last_op_ok = true
+    last_has_observation = false
+    ensures session_state == Closed and not socket_open and last_op_ok and not last_has_observation
+  }
+
+  @requirement("REQ-PTY-012", "All non-close operations fail after the session is closed")
+  action op_after_close_rejected() {
+    requires session_state == Closed
+    last_op_ok = false
+    last_has_observation = false
+    ensures not last_op_ok
+  }
+
+  @requirement("REQ-PTY-013", "Per-channel expect cursors never exceed their respective buffered byte lengths and stay non-negative")
+  invariant CursorsWithinChannelBuffers {
+    stdout_cursor >= 0 and stdout_cursor <= stdout_len and
+    terminal_cursor >= 0 and terminal_cursor <= terminal_len
+  }
+
+  @requirement("REQ-PTY-014", "Terminal geometry and watchdog timeout always stay within protocol bounds")
+  invariant ValidGeometryAndTimeout {
+    is_valid_dim(rows) and is_valid_dim(cols) and is_valid_timeout(timeout_class)
+  }
+
+  @requirement("REQ-PTY-015", "Unread pipe input is only collected in PipeStdin mode after the child has exited or been signaled")
+  invariant UnreadPipeInputOnlyAfterExit {
+    pipe_unread_collected =>(input_mode == PipeStdin and session_state != NotStarted and session_state != Running)
+  }
+
+  @requirement("REQ-PTY-016", "Socket directory is open iff the session has started and is not yet closed")
+  invariant SocketLifecycleAligned {
+    socket_open ==(session_state == Running or session_state == Exited or session_state == Signaled)
+  }
+
+  @requirement("REQ-PTY-017", "Interactive send + expect + resize + close lifecycle is reachable")
+  reachable ReachInteractiveLifecycle {
+    session_state == Closed and input_mode == PtyStdin and stdout_cursor > 0 and last_op_ok
+  }
+
+  @requirement("REQ-PTY-018", "Pipe stdin session collecting unread input after exit is reachable")
+  reachable ReachPipeUnreadCollection {
+    input_mode == PipeStdin and pipe_unread_collected and session_state == Exited and last_op_ok
+  }
+}
