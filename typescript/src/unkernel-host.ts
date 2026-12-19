@@ -40,7 +40,7 @@ const successfulExitCode = 0
 const textEncoder = new TextEncoder()
 
 export interface HostExecParams {
-  args: Readonly<string[]>
+  args: string[]
   cwd?: string
   user?: string
   env?: Record<string, string>

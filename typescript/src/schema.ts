@@ -1,5 +1,6 @@
 import { Effect, Predicate, Schema } from 'effect'
 
+import { TerminalStatusSchema, TermiosSchema } from './errors/terminal-types.ts'
 import { ValidationError } from './errors/validation-error.ts'
 
 const minByteValue = 0
@@ -44,10 +45,6 @@ export const ByteSchema = Schema.Int.check(Schema.isBetween({ maximum: maxByteVa
 
 export const ByteArraySchema = Schema.Array(ByteSchema)
 
-export const TermiosEntrySchema = Schema.Union([Schema.Int, Schema.Array(Schema.Int)])
-
-export const TermiosSchema = Schema.Array(TermiosEntrySchema)
-
 export const StagingDirectorySchema = Schema.String.check(
   Schema.isPattern(/^\/tmp\/caseyard-guest-driver-[A-Za-z0-9]+$/u),
 )
@@ -73,6 +70,7 @@ const decodeTerminalSignalRaw = Schema.decodeEffect(TerminalSignalSchema)
 
 export const isByteArray = Schema.is(ByteArraySchema)
 export const isTermios = Schema.is(TermiosSchema)
+export const isTerminalStatus = Schema.is(TerminalStatusSchema)
 export const decodePreparedUnkernelImageJson = Schema.decodeEffect(Schema.fromJsonString(PreparedUnkernelImageSchema))
 
 const toValidation =

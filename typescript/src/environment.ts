@@ -20,9 +20,9 @@ import type { TerminalOperationError, TerminalOptions, TerminalSession } from '.
 export type PathKind = 'missing' | 'file' | 'directory' | 'symlink' | 'other'
 
 export interface Command {
-  args: Readonly<string[]>
+  args: string[]
   workingDir?: string
-  env?: Readonly<string[]>
+  env?: string[]
 }
 
 export interface Result {
@@ -32,7 +32,7 @@ export interface Result {
 }
 
 export interface PreparedCommand {
-  args: Readonly<string[]>
+  args: string[]
   workingDir?: string
   env: Record<string, string>
 }
@@ -47,7 +47,7 @@ export interface EnvironmentService {
     executable: Uint8Array,
   ) => Effect.Effect<void, DriverInstallationError | ExecutionError | UnkernelError | ValidationError>
   snapshot: (
-    paths: Readonly<string[]>,
+    paths: string[],
   ) => Effect.Effect<
     FilesystemSnapshot,
     DriverError | DriverInstallationError | DriverJsonError | DriverProtocolError | ExecutionError | ValidationError
@@ -126,7 +126,7 @@ export const prepareCommand = (command: Command): Effect.Effect<PreparedCommand,
     if (!globalThis.Array.isArray(rawArgs) || Array.isReadonlyArrayEmpty(rawArgs)) {
       return yield* new ValidationError({ message: 'Command requires a nonempty executable' })
     }
-    const items: Readonly<unknown[]> = rawArgs
+    const items: unknown[] = rawArgs
     const [executable, ...rest] = items
     const validExecutable = yield* decodeNonEmptyNulFreeString(executable, 'Command requires a nonempty executable')
     const validRest = yield* Effect.forEach(rest, (arg) =>

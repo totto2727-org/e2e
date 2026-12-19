@@ -9,7 +9,7 @@ import type { DriverJsonError } from './errors/driver-json-error.ts'
 import type { DriverProtocolError } from './errors/driver-protocol-error.ts'
 import type { ExecutionError } from './errors/execution-error.ts'
 import { TerminalError } from './errors/terminal-error.ts'
-import type { TerminalObservation, TerminalStatus } from './errors/terminal-types.ts'
+import type { TerminalObservation, TerminalStatus, TermiosEntry } from './errors/terminal-types.ts'
 import { ValidationError } from './errors/validation-error.ts'
 import {
   TerminalSocketPathSchema,
@@ -17,6 +17,7 @@ import {
   decodeTerminalDimension,
   decodeTerminalSignal,
   decodeTerminalTimeout,
+  isTerminalStatus,
   isTermios,
   validateNonEmptyUint8Array,
   validateUint8Array,
@@ -29,20 +30,18 @@ const defaultRows = 40
 const defaultColumns = 120
 const defaultTimeoutSeconds = 50
 const cleanupTimeout = '30 seconds'
-const minExitCode = 0
-const minSignalNumber = 1
 
 export type TerminalChannel = Schema.Schema.Type<typeof TerminalChannelSchema>
 export type TerminalSignal = Schema.Schema.Type<typeof TerminalSignalSchema>
 
-export type TerminalOptions = Readonly<{
+export interface TerminalOptions {
   rows?: number
   columns?: number
   /** Finite pipe input plus EOF. Omit to attach stdin to the terminal. */
   input?: Uint8Array
   /** Seconds, positive and at most 60. Defaults to 50. */
   timeout?: number
-}>
+}
 
 export type TerminalOperationError =
   | DriverInstallationError
@@ -67,7 +66,7 @@ export interface TerminalSession {
 
 const isTerminalSocketPath = Schema.is(TerminalSocketPathSchema)
 
-const freezeTermiosItem = (item: number | Readonly<number[]>): number | Readonly<number[]> =>
+const freezeTermiosItem = (item: TermiosEntry): TermiosEntry =>
   Predicate.isNumber(item) ? item : Object.freeze([...item])
 
 const decodeTermios = (value: unknown): Effect.Effect<TerminalObservation['initialTermios'], TerminalError> =>
@@ -76,28 +75,19 @@ const decodeTermios = (value: unknown): Effect.Effect<TerminalObservation['initi
     : Effect.fail(new TerminalError({ message: 'Invalid terminal settings' }))
 
 const decodeTerminalStatus = (status: Record<string, unknown>): Effect.Effect<TerminalStatus, TerminalError> => {
-  if (status['kind'] === 'running' && !('code' in status) && !('signal' in status)) {
-    return Effect.succeed({ kind: 'running' })
+  if (!isTerminalStatus(status)) {
+    return Effect.fail(new TerminalError({ message: 'Invalid terminal process status' }))
   }
-  if (
-    status['kind'] === 'exited' &&
-    !('signal' in status) &&
-    Predicate.isNumber(status['code']) &&
-    Number.isInteger(status['code']) &&
-    status['code'] >= minExitCode
-  ) {
-    return Effect.succeed({ code: status['code'], kind: 'exited' })
+  if (status.kind === 'running' && ('code' in status || 'signal' in status)) {
+    return Effect.fail(new TerminalError({ message: 'Invalid terminal process status' }))
   }
-  if (
-    status['kind'] === 'signaled' &&
-    !('code' in status) &&
-    Predicate.isNumber(status['signal']) &&
-    Number.isInteger(status['signal']) &&
-    status['signal'] >= minSignalNumber
-  ) {
-    return Effect.succeed({ kind: 'signaled', signal: status['signal'] })
+  if (status.kind === 'exited' && 'signal' in status) {
+    return Effect.fail(new TerminalError({ message: 'Invalid terminal process status' }))
   }
-  return Effect.fail(new TerminalError({ message: 'Invalid terminal process status' }))
+  if (status.kind === 'signaled' && 'code' in status) {
+    return Effect.fail(new TerminalError({ message: 'Invalid terminal process status' }))
+  }
+  return Effect.succeed(status)
 }
 
 const decodeObservation = (value: unknown): Effect.Effect<TerminalObservation, DriverProtocolError | TerminalError> =>

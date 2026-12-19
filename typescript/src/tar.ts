@@ -88,7 +88,7 @@ const padToBlock = (bytes: Uint8Array): Uint8Array => {
   return padded
 }
 
-const concatBytes = (parts: Readonly<Uint8Array[]>): Uint8Array => {
+const concatBytes = (parts: Uint8Array[]): Uint8Array => {
   const total = parts.reduce((acc, part) => acc + part.byteLength, asciiNul)
   const output = new Uint8Array(total)
   const writePart = (index: number, offset: number): void => {
@@ -170,7 +170,7 @@ const parsePaxSize = (payload: Uint8Array): number | undefined => {
 }
 
 interface TarScanState {
-  files: Readonly<Uint8Array[]>
+  files: Uint8Array[]
   offset: number
   paxSizeOverride: number | undefined
 }
@@ -211,7 +211,7 @@ const scanTarEntries = (
   archive: Uint8Array,
   state: TarScanState,
   invalidMessage: string,
-): Effect.Effect<Readonly<Uint8Array[]>, UnkernelError> => {
+): Effect.Effect<Uint8Array[], UnkernelError> => {
   if (state.offset + blockSize > archive.byteLength) {
     return Effect.succeed(state.files)
   }

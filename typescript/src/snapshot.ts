@@ -1,4 +1,4 @@
-import { Array, Effect } from 'effect'
+import { Array, Effect, Schema } from 'effect'
 
 import { decodeDriverBytes, decodeDriverRecord, invokeDriver } from './driver.ts'
 import type { DriverHost } from './driver.ts'
@@ -10,21 +10,26 @@ import type { ExecutionError } from './errors/execution-error.ts'
 import type { ValidationError } from './errors/validation-error.ts'
 import { decodeNonEmptyNulFreeString } from './schema.ts'
 
-export type FileState =
-  | Readonly<{ kind: 'missing' }>
-  | Readonly<{ kind: 'file'; bytes: Uint8Array }>
-  | Readonly<{ kind: 'directory' }>
-  | Readonly<{ kind: 'symlink'; target: Uint8Array }>
+export const FileStateSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('missing') }),
+  Schema.Struct({ bytes: Schema.Uint8Array, kind: Schema.Literal('file') }),
+  Schema.Struct({ kind: Schema.Literal('directory') }),
+  Schema.Struct({ kind: Schema.Literal('symlink'), target: Schema.Uint8Array }),
+])
 
-export type SnapshotEntry = Readonly<{
-  path: string
-  state: FileState
-}>
+export const SnapshotEntrySchema = Schema.Struct({
+  path: Schema.String,
+  state: FileStateSchema,
+})
 
+export const FilesystemSnapshotSchema = Schema.Struct({
+  entries: Schema.Array(SnapshotEntrySchema),
+})
+
+export type FileState = Schema.Schema.Type<typeof FileStateSchema>
+export type SnapshotEntry = Schema.Schema.Type<typeof SnapshotEntrySchema>
 /** Plain captured state. File and link-target byte arrays are detached on every read. */
-export type FilesystemSnapshot = Readonly<{
-  entries: Readonly<SnapshotEntry[]>
-}>
+export type FilesystemSnapshot = Schema.Schema.Type<typeof FilesystemSnapshotSchema>
 
 const emptyByteCount = 0
 
@@ -35,9 +40,9 @@ const copyState = (state: FileState): FileState => {
   return Object.freeze(state.kind === 'file' ? { bytes: new Uint8Array(state.bytes), kind: 'file' } : { ...state })
 }
 
-const makeSnapshot = (entries: Readonly<SnapshotEntry[]>): FilesystemSnapshot =>
+const makeSnapshot = (entries: SnapshotEntry[]): FilesystemSnapshot =>
   Object.freeze({
-    get entries(): Readonly<SnapshotEntry[]> {
+    get entries(): FilesystemSnapshot['entries'] {
       return Object.freeze(entries.map(({ path, state }) => Object.freeze({ path, state: copyState(state) })))
     },
   })
@@ -71,7 +76,7 @@ const decodeSnapshotState = (state: Record<string, unknown>): Effect.Effect<File
 
 export const captureSnapshot = (
   host: DriverHost,
-  paths: Readonly<string[]>,
+  paths: string[],
 ): Effect.Effect<
   FilesystemSnapshot,
   DriverError | DriverInstallationError | DriverJsonError | DriverProtocolError | ExecutionError | ValidationError

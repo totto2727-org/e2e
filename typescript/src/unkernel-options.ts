@@ -122,7 +122,7 @@ export const normalizeHostOptions = (
     }
   })
 
-export const buildCommonCliArgs = (options: NormalizedHostOptions): Readonly<string[]> => [
+export const buildCommonCliArgs = (options: NormalizedHostOptions): string[] => [
   '--mem',
   String(options.memoryMiB),
   '--cpus',

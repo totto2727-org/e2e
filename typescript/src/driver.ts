@@ -10,9 +10,9 @@ import type { ValidationError } from './errors/validation-error.ts'
 import { StagingDirectorySchema, isByteArray, validateNonEmptyUint8Array } from './schema.ts'
 
 export interface DriverCommand {
-  args: Readonly<string[]>
+  args: string[]
   workingDir?: string
-  env?: Readonly<string[]>
+  env?: string[]
 }
 
 export interface DriverExecResult {
