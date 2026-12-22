@@ -28,8 +28,8 @@ importers:
         specifier: ^0.1.0
         version: 0.1.0
       '@totto2727/oxlint':
-        specifier: ^0.7.0
-        version: 0.7.0(oxlint-tsgolint@7.0.2003)(vite-plus@1.1.0(@types/node@24.19.2)(@vitest/ui@5.0.3)(typescript@7.0.2)(yaml@2.9.1))
+        specifier: ^0.14.0
+        version: 0.14.0(oxlint-tsgolint@7.0.2003)(vite-plus@1.1.0(@types/node@24.19.2)(@vitest/ui@5.0.3)(typescript@7.0.2)(yaml@2.9.1))
       '@tsconfig/node-ts':
         specifier: ^23.6.4
         version: 23.6.4
@@ -71,8 +71,8 @@ importers:
         specifier: 4.1.5
         version: 4.1.5(effect@4.1.5)(vitest@5.0.3)
       '@totto2727/oxlint':
-        specifier: ^0.7.0
-        version: 0.7.0(oxlint-tsgolint@7.0.2003)(vite-plus@1.1.0(@types/node@24.19.2)(@vitest/ui@5.0.3)(typescript@7.0.2)(yaml@2.9.1))
+        specifier: ^0.14.0
+        version: 0.14.0(oxlint-tsgolint@7.0.2003)(vite-plus@1.1.0(@types/node@24.19.2)(@vitest/ui@5.0.3)(typescript@7.0.2)(yaml@2.9.1))
       '@tsconfig/node-ts':
         specifier: ^23.6.4
         version: 23.6.4
@@ -603,8 +603,8 @@ packages:
   '@totto2727/gitignore-patterns@0.1.0':
     resolution: {integrity: sha512-hg8SkhlD4pDixWp3EDcsTTXkXM2KKR7H5Xl+ypqC0tced1Z7n3OG+rgBXkemOsgvYBP+TykpKztPyOrAi7ogRA==}
 
-  '@totto2727/oxlint@0.7.0':
-    resolution: {integrity: sha512-W1bgAGSWYv0WhTua0wVe3RgIIeiz3QMemk6BbvGCSZgI5TvjluEa+uBjBsPbA3/tYi0hk+1FioXUQAZwj5cy9Q==}
+  '@totto2727/oxlint@0.14.0':
+    resolution: {integrity: sha512-S08hNhIctD6XrVaG0fCfp9GvzadX5OqqWRAKm7H2Iqlb0y4AWtGjpT/e+E6gEaL5ExrDtVTmoxVCN5CwHwX1Gg==}
     engines: {node: '>=24'}
 
   '@tsconfig/node-ts@23.6.4':
@@ -1734,7 +1734,7 @@ snapshots:
     dependencies:
       ignore: 7.0.12
 
-  '@totto2727/oxlint@0.7.0(oxlint-tsgolint@7.0.2003)(vite-plus@1.1.0(@types/node@24.19.2)(@vitest/ui@5.0.3)(typescript@7.0.2)(yaml@2.9.1))':
+  '@totto2727/oxlint@0.14.0(oxlint-tsgolint@7.0.2003)(vite-plus@1.1.0(@types/node@24.19.2)(@vitest/ui@5.0.3)(typescript@7.0.2)(yaml@2.9.1))':
     dependencies:
       '@oxlint/plugins': 1.94.0
       effect: 4.1.5

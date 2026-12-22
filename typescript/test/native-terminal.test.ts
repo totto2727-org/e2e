@@ -1,7 +1,9 @@
 import { describe, expect, it } from '@effect/vitest'
 import { TerminalError, ValidationError, makeGuestEnvironment, makeTerminal, withTerminal } from '@totto2727/caseyard'
 import type { Command, EnvironmentService, GuestBackend, Result, TerminalSession } from '@totto2727/caseyard'
-import { Effect, Predicate } from 'effect'
+import { Effect, Option, Predicate, Schema } from 'effect'
+
+const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))
 
 const empty: Result = { exitCode: 0, stderr: '', stdout: '' }
 const okObservation = {
@@ -14,16 +16,26 @@ const okObservation = {
   unreadInput: [],
 }
 
-const handleTerminalRequest = (rawJson: string, onRequest?: (payload: Record<string, unknown>) => Result): Result => {
-  const parsed: unknown = JSON.parse(rawJson)
-  if (Predicate.isObject(parsed) && parsed['operation'] === 'close') {
-    return { ...empty, stdout: '{"ok":true,"value":null}' }
-  }
-  if (Predicate.isObject(parsed) && Predicate.isNotNullish(onRequest)) {
-    return onRequest(parsed)
-  }
-  return { ...empty, stdout: JSON.stringify({ ok: true, value: okObservation }) }
-}
+const handleTerminalRequest = (
+  rawJson: string,
+  onRequest?: (payload: Record<string, unknown>) => Result,
+): Effect.Effect<Result> =>
+  Effect.option(decodeJson(rawJson)).pipe(
+    Effect.map(
+      Option.match({
+        onNone: () => ({ ...empty, stdout: JSON.stringify({ ok: true, value: okObservation }) }),
+        onSome: (parsed) => {
+          if (Predicate.isObject(parsed) && parsed['operation'] === 'close') {
+            return { ...empty, stdout: '{"ok":true,"value":null}' }
+          }
+          if (Predicate.isObject(parsed) && Predicate.isNotNullish(onRequest)) {
+            return onRequest(parsed)
+          }
+          return { ...empty, stdout: JSON.stringify({ ok: true, value: okObservation }) }
+        },
+      }),
+    ),
+  )
 
 const makeTerminalExecutor =
   (requests: Command[], onRequest?: (payload: Record<string, unknown>) => Result) =>
@@ -39,7 +51,7 @@ const makeTerminalExecutor =
       })
     }
     if (command.args[1] === 'request') {
-      return Effect.succeed(handleTerminalRequest(command.args[2] ?? '{}', onRequest))
+      return handleTerminalRequest(command.args[2] ?? '{}', onRequest)
     }
     return Effect.succeed(empty)
   }

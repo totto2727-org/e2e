@@ -66,7 +66,8 @@ layer(UnkernelHostLive, { excludeTestServices: true })('unkernel-rs hash cache a
         args: [
           'sh',
           '-c',
-          String.raw`pwd -P; printf "%s|<%s>|<%s>\n" "$CASEYARD_MODE" "$1" "$2"; printf "diagnostic\n" >&2; exit 7`,
+          globalThis.String
+            .raw`pwd -P; printf "%s|<%s>|<%s>\n" "$CASEYARD_MODE" "$1" "$2"; printf "diagnostic\n" >&2; exit 7`,
           'caseyard',
           '',
           '$HOME; literal argument',
@@ -187,7 +188,8 @@ layer(UnkernelHostLive, { excludeTestServices: true })('unkernel-rs static drive
           args: [
             'sh',
             '-c',
-            String.raw`stty -echo < /dev/tty && printf ready >&2 && IFS= read -r line && printf '<%s>\000\377' "$line"`,
+            globalThis.String
+              .raw`stty -echo < /dev/tty && printf ready >&2 && IFS= read -r line && printf '<%s>\000\377' "$line"`,
           ],
         },
         { columns: 120, rows: 40 },

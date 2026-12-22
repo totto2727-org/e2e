@@ -9,13 +9,28 @@ import {
   withEnvironment,
 } from '@totto2727/caseyard'
 import type { UnkernelHost } from '@totto2727/caseyard'
-import { Deferred, Duration, Effect, Exit, Fiber, Layer, Path, Predicate, Queue, Sink, Stream } from 'effect'
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Path,
+  Predicate,
+  Queue,
+  Schema,
+  Sink,
+  Stream,
+} from 'effect'
 import type { Cause } from 'effect'
 import { Base64 } from 'effect/encoding'
 import { ChildProcessSpawner } from 'effect/process'
 
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
+const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))
 
 interface FakeDaemonConfig {
   mode: 'corrupt-json' | 'crash-exec' | 'signal-exec' | 'bad-archive' | 'slow-ready'
@@ -84,12 +99,20 @@ const handleRequestLine = (channels: FakeDaemonChannels, line: string): Effect.E
   if (!trimmed) {
     return Effect.void
   }
-  const parsed: unknown = JSON.parse(trimmed)
-  if (!Predicate.isObject(parsed)) {
-    return Effect.void
-  }
-  const { id, op } = parsed
-  return Predicate.isNumber(id) && Predicate.isString(op) ? dispatchDaemonOp(channels, id, op) : Effect.void
+  return Effect.option(decodeJson(trimmed)).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (parsed) => {
+          if (!Predicate.isObject(parsed)) {
+            return Effect.void
+          }
+          const { id, op } = parsed
+          return Predicate.isNumber(id) && Predicate.isString(op) ? dispatchDaemonOp(channels, id, op) : Effect.void
+        },
+      }),
+    ),
+  )
 }
 
 const makeFakeSpawnerLayer = (config: FakeDaemonConfig): Layer.Layer<ChildProcessSpawner.ChildProcessSpawner> =>

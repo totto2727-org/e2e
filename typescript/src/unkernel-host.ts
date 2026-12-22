@@ -1,11 +1,13 @@
 import { NodeServices } from '@effect/platform-node'
 import {
+  Array,
   Context,
   Deferred,
   Effect,
   Exit,
   Fiber,
   Layer,
+  Option,
   Path,
   Predicate,
   Queue,
@@ -20,7 +22,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 
 import { UnkernelError } from './errors/unkernel-error.ts'
 import type { ValidationError } from './errors/validation-error.ts'
-import { decodePreparedUnkernelImageJson } from './schema.ts'
+import { decodeJsonUnknown, decodePreparedUnkernelImageJson } from './schema.ts'
 import { buildCommonCliArgs, normalizeHostOptions } from './unkernel-options.ts'
 import type { NormalizedHostOptions, PreparedUnkernelImage, UnkernelOptions } from './unkernel-options.ts'
 
@@ -33,10 +35,6 @@ const maxStderrChars = 16_384
 const shutdownTimeout = '5 seconds'
 const vmCloseTimeout = '30 seconds'
 const forceKillGrace = '1 second'
-const initialRequestId = 1
-const requestIdStep = 1
-const lastLineIndex = -1
-const successfulExitCode = 0
 const textEncoder = new TextEncoder()
 
 export interface HostExecParams {
@@ -147,10 +145,10 @@ const handleDaemonLine = (runtime: DaemonRuntime, line: string): Effect.Effect<v
     if (!trimmed) {
       return
     }
-    const parsed = yield* Effect.try({
-      catch: () => new UnkernelError({ message: `Invalid host JSON: ${trimmed}` }),
-      try: () => JSON.parse(trimmed) as unknown,
-    }).pipe(Effect.result)
+    const parsed = yield* decodeJsonUnknown(trimmed).pipe(
+      Effect.mapError(() => new UnkernelError({ message: `Invalid host JSON: ${trimmed}` })),
+      Effect.result,
+    )
     if (Result.isFailure(parsed)) {
       yield* runtime.failAll(parsed.failure)
       yield* runtime.killProcess
@@ -172,7 +170,7 @@ const sendDaemonRequest = (
     if (yield* Ref.get(runtime.closedRef)) {
       return yield* new UnkernelError({ message: 'caseyard-host-driver-unkernel host is not running' })
     }
-    const id = yield* Ref.getAndUpdate(runtime.nextIdRef, (current) => current + requestIdStep)
+    const id = yield* Ref.getAndUpdate(runtime.nextIdRef, (current) => current + 1)
     const entry = yield* Deferred.make<Record<string, unknown>, UnkernelError>()
     yield* Ref.update(runtime.pendingRef, (current) => new Map([...current, [id, entry]]))
     const removePending = Ref.update(runtime.pendingRef, (current) => {
@@ -266,7 +264,7 @@ const startDaemon = ({ onDead, options, spawner }: StartDaemonParams): Effect.Ef
     const ready = yield* Deferred.make<undefined, UnkernelError>()
     const closedRef = yield* Ref.make(false)
     const stderrRef = yield* Ref.make('')
-    const nextIdRef = yield* Ref.make(initialRequestId)
+    const nextIdRef = yield* Ref.make(1)
     const pendingRef = yield* Ref.make<PendingMap>(new Map())
     const stdinQueue = yield* Queue.unbounded<Uint8Array, Cause.Done>()
 
@@ -369,12 +367,12 @@ const runPrepare = (
           (cause) => new UnkernelError({ message: `caseyard-host-driver-unkernel prepare failed: ${cause.message}` }),
         ),
       )
-      if (exitCode !== successfulExitCode) {
+      if (exitCode !== 0) {
         return yield* new UnkernelError({
           message: `caseyard-host-driver-unkernel prepare exited ${String(exitCode)}: ${stderr.trim()}`,
         })
       }
-      const line = stdout.trim().split('\n').at(lastLineIndex) ?? ''
+      const line = Option.getOrElse(Array.last(stdout.trim().split('\n')), () => '')
       return yield* decodePreparedUnkernelImageJson(line).pipe(
         Effect.mapError(
           () => new UnkernelError({ message: 'Malformed prepared image payload from caseyard-host-driver-unkernel' }),

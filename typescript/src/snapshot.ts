@@ -1,4 +1,4 @@
-import { Array, Effect, Schema } from 'effect'
+import { Array, Effect, Match, Schema } from 'effect'
 
 import { decodeDriverBytes, decodeDriverRecord, invokeDriver } from './driver.ts'
 import type { DriverHost } from './driver.ts'
@@ -31,8 +31,6 @@ export type SnapshotEntry = Schema.Schema.Type<typeof SnapshotEntrySchema>
 /** Plain captured state. File and link-target byte arrays are detached on every read. */
 export type FilesystemSnapshot = Schema.Schema.Type<typeof FilesystemSnapshotSchema>
 
-const emptyByteCount = 0
-
 const copyState = (state: FileState): FileState => {
   if (state.kind === 'symlink') {
     return Object.freeze({ kind: 'symlink', target: new Uint8Array(state.target) })
@@ -48,30 +46,35 @@ const makeSnapshot = (entries: SnapshotEntry[]): FilesystemSnapshot =>
   })
 
 const checkEmptyPayload = (unexpectedLength: number, message: string): Effect.Effect<void, DriverProtocolError> =>
-  unexpectedLength > emptyByteCount ? Effect.fail(new DriverProtocolError({ message })) : Effect.void
+  unexpectedLength > 0 ? Effect.fail(new DriverProtocolError({ message })) : Effect.void
 
 const decodeSnapshotState = (state: Record<string, unknown>): Effect.Effect<FileState, DriverProtocolError> =>
   Effect.gen(function* () {
     const data = yield* decodeDriverBytes(state['data'])
     const target = yield* decodeDriverBytes(state['target'])
-    switch (state['kind']) {
-      case 'missing':
-      case 'directory': {
-        yield* checkEmptyPayload(data.byteLength + target.byteLength, 'Invalid snapshot state payload')
-        return { kind: state['kind'] }
-      }
-      case 'file': {
-        yield* checkEmptyPayload(target.byteLength, 'Invalid regular file target')
-        return { bytes: data, kind: 'file' }
-      }
-      case 'symlink': {
-        yield* checkEmptyPayload(data.byteLength, 'Invalid symbolic link content')
-        return { kind: 'symlink', target }
-      }
-      default: {
-        return yield* new DriverProtocolError({ message: 'Unsupported snapshot state' })
-      }
-    }
+    return yield* Match.value(state['kind']).pipe(
+      Match.when('missing', () =>
+        checkEmptyPayload(data.byteLength + target.byteLength, 'Invalid snapshot state payload').pipe(
+          Effect.as<FileState>({ kind: 'missing' }),
+        ),
+      ),
+      Match.when('directory', () =>
+        checkEmptyPayload(data.byteLength + target.byteLength, 'Invalid snapshot state payload').pipe(
+          Effect.as<FileState>({ kind: 'directory' }),
+        ),
+      ),
+      Match.when('file', () =>
+        checkEmptyPayload(target.byteLength, 'Invalid regular file target').pipe(
+          Effect.as<FileState>({ bytes: data, kind: 'file' }),
+        ),
+      ),
+      Match.when('symlink', () =>
+        checkEmptyPayload(data.byteLength, 'Invalid symbolic link content').pipe(
+          Effect.as<FileState>({ kind: 'symlink', target }),
+        ),
+      ),
+      Match.orElse(() => Effect.fail(new DriverProtocolError({ message: 'Unsupported snapshot state' }))),
+    )
   })
 
 export const captureSnapshot = (
@@ -90,7 +93,7 @@ export const captureSnapshot = (
       return makeSnapshot([])
     }
     const states = yield* invokeDriver(host, 'snapshot', { request: { paths: ordered } })
-    if (!globalThis.Array.isArray(states) || states.length !== ordered.length) {
+    if (!Array.isArray(states) || states.length !== ordered.length) {
       return yield* new DriverProtocolError({ message: 'Invalid snapshot classification response' })
     }
     const entries = yield* Effect.forEach(ordered, (path, index) =>

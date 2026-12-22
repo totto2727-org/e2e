@@ -42,7 +42,7 @@ export default defineConfig({
     projects: [
       {
         resolve: {
-          alias: [{ find: '@totto2727/caseyard', replacement: `${import.meta.dirname}/src/caseyard.ts` }],
+          alias: [{ find: '@totto2727/caseyard', replacement: new URL('src/caseyard.ts', import.meta.url).pathname }],
         },
         test: {
           include: ['test/native-*.test.ts'],

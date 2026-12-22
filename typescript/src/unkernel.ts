@@ -25,7 +25,6 @@ const commandTimeout = '60 seconds'
 const commandTimeoutMs = 60_000
 const cleanupTimeout = '30 seconds'
 const cleanupTimeoutMs = 30_000
-const successfulExitCode = 0
 const textDecoder = new TextDecoder()
 
 const makeVmBackend = (session: HostVmSession): GuestBackend => {
@@ -76,7 +75,7 @@ const makeVmBackend = (session: HostVmSession): GuestBackend => {
               cause instanceof UnkernelError ? cause : new UnkernelError({ message: 'Guest file read timed out' }),
             ),
           )
-        if (result.exitCode !== successfulExitCode) {
+        if (result.exitCode !== 0) {
           return yield* new UnkernelError({
             message: `Guest file read failed: ${textDecoder.decode(result.stderr)}`,
           })
@@ -99,7 +98,7 @@ const makeVmBackend = (session: HostVmSession): GuestBackend => {
               cause instanceof UnkernelError ? cause : new UnkernelError({ message: 'Guest file write timed out' }),
             ),
           )
-        if (result.exitCode !== successfulExitCode) {
+        if (result.exitCode !== 0) {
           yield* new UnkernelError({
             message: `Guest file write failed: ${textDecoder.decode(result.stderr)}`,
           })

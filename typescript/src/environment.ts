@@ -1,4 +1,4 @@
-import { Array, Context, Effect, Predicate, String } from 'effect'
+import { Array, Context, Effect, Option, Predicate, String } from 'effect'
 import type { Scope } from 'effect'
 
 import { makeDriverState, stageAndInstallDriver } from './driver.ts'
@@ -76,26 +76,16 @@ export interface GuestBackend {
 
 const regularFileMode = 0o644
 const driverFileMode = 0o755
-const successfulExitCode = 0
-const falsePredicateExitCode = 1
-const rootSlashIndex = 0
-const startIndex = 0
-const slashStep = 1
-const trailingNewlineLength = 1
 
 export const posixDirname = (input: string): string => {
   const trimmed = input.replace(/\/+$/u, '')
   if (String.isEmpty(trimmed)) {
     return input.startsWith('/') ? '/' : '.'
   }
-  const slash = trimmed.lastIndexOf('/')
-  if (slash < rootSlashIndex) {
-    return '.'
-  }
-  if (slash === rootSlashIndex) {
-    return '/'
-  }
-  return trimmed.slice(startIndex, slash)
+  return Option.match(String.lastIndexOf('/')(trimmed), {
+    onNone: () => '.',
+    onSome: (slash) => (slash === 0 ? '/' : trimmed.slice(0, slash)),
+  })
 }
 
 export const posixBasename = (input: string): string => {
@@ -103,8 +93,10 @@ export const posixBasename = (input: string): string => {
   if (String.isEmpty(trimmed)) {
     return ''
   }
-  const slash = trimmed.lastIndexOf('/')
-  return slash < rootSlashIndex ? trimmed : trimmed.slice(slash + slashStep)
+  return Option.match(String.lastIndexOf('/')(trimmed), {
+    onNone: () => trimmed,
+    onSome: (slash) => trimmed.slice(slash + 1),
+  })
 }
 
 export const validatePath = (path: string): Effect.Effect<string, ValidationError> =>
@@ -123,7 +115,7 @@ export const parseFileLocation = (path: string): Effect.Effect<{ directory: stri
 export const prepareCommand = (command: Command): Effect.Effect<PreparedCommand, ValidationError> =>
   Effect.gen(function* () {
     const rawArgs: unknown = command.args
-    if (!globalThis.Array.isArray(rawArgs) || Array.isReadonlyArrayEmpty(rawArgs)) {
+    if (!Array.isArray(rawArgs) || Array.isReadonlyArrayEmpty(rawArgs)) {
       return yield* new ValidationError({ message: 'Command requires a nonempty executable' })
     }
     const items: unknown[] = rawArgs
@@ -154,10 +146,10 @@ export const makeGuestEnvironment = (backend: GuestBackend): Effect.Effect<Envir
       Effect.gen(function* () {
         yield* validatePath(path)
         const result = yield* backend.execute({ args: ['test', flag, path] })
-        if (result.exitCode !== successfulExitCode && result.exitCode !== falsePredicateExitCode) {
+        if (result.exitCode !== 0 && result.exitCode !== 1) {
           return yield* new UnkernelError({ message: `Path probe failed: ${JSON.stringify(result)}` })
         }
-        return result.exitCode === successfulExitCode
+        return result.exitCode === 0
       })
 
     const assertWritablePath = (
@@ -203,14 +195,10 @@ export const makeGuestEnvironment = (backend: GuestBackend): Effect.Effect<Envir
         Effect.gen(function* () {
           yield* validatePath(path)
           const result = yield* backend.execute({ args: ['readlink', '--', path] })
-          if (
-            result.exitCode !== successfulExitCode ||
-            String.isNonEmpty(result.stderr) ||
-            !result.stdout.endsWith('\n')
-          ) {
+          if (result.exitCode !== 0 || String.isNonEmpty(result.stderr) || !result.stdout.endsWith('\n')) {
             return yield* new UnkernelError({ message: `Symbolic link read failed: ${JSON.stringify(result)}` })
           }
-          return result.stdout.slice(startIndex, -trailingNewlineLength)
+          return result.stdout.replace(/\n$/u, '')
         }),
       run: (command) => backend.execute(command),
       snapshot: (paths) => captureSnapshot(driverHost, paths),

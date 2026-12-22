@@ -3,29 +3,20 @@ import { Effect, Predicate, Schema } from 'effect'
 import { TerminalStatusSchema, TermiosSchema } from './errors/terminal-types.ts'
 import { ValidationError } from './errors/validation-error.ts'
 
-const minByteValue = 0
 const maxByteValue = 255
-const minDimension = 1
 const maxDimension = 65_535
-const minTimeoutSeconds = 0
 const maxTimeoutSeconds = 60
-const minNonNegative = 0
-const minNonEmptyLength = 1
-const separatorSkip = 1
 
-export const NonEmptyNulFreeString = Schema.String.check(
-  Schema.isMinLength(minNonEmptyLength),
-  Schema.isPattern(/^[^\0]+$/u),
-)
+export const NonEmptyNulFreeString = Schema.String.check(Schema.isMinLength(1), Schema.isPattern(/^[^\0]+$/u))
 
 export const NulFreeString = Schema.String.check(Schema.isPattern(/^[^\0]*$/u))
 
-export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minNonNegative))
+export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
-export const TerminalDimension = Schema.Int.check(Schema.isBetween({ maximum: maxDimension, minimum: minDimension }))
+export const TerminalDimension = Schema.Int.check(Schema.isBetween({ maximum: maxDimension, minimum: 1 }))
 
 export const TerminalTimeoutSeconds = Schema.Finite.check(
-  Schema.isGreaterThan(minTimeoutSeconds),
+  Schema.isGreaterThan(0),
   Schema.isLessThanOrEqualTo(maxTimeoutSeconds),
 )
 
@@ -41,7 +32,7 @@ export const TerminalSignalSchema = Schema.Literals([
   'SIGUSR2',
 ])
 
-export const ByteSchema = Schema.Int.check(Schema.isBetween({ maximum: maxByteValue, minimum: minByteValue }))
+export const ByteSchema = Schema.Int.check(Schema.isBetween({ maximum: maxByteValue, minimum: 0 }))
 
 export const ByteArraySchema = Schema.Array(ByteSchema)
 
@@ -71,6 +62,7 @@ const decodeTerminalSignalRaw = Schema.decodeEffect(TerminalSignalSchema)
 export const isByteArray = Schema.is(ByteArraySchema)
 export const isTermios = Schema.is(TermiosSchema)
 export const isTerminalStatus = Schema.is(TerminalStatusSchema)
+export const decodeJsonUnknown = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))
 export const decodePreparedUnkernelImageJson = Schema.decodeEffect(Schema.fromJsonString(PreparedUnkernelImageSchema))
 
 const toValidation =
@@ -123,10 +115,10 @@ export const parseEnvironmentEntry = (entry: string): Effect.Effect<[string, str
   Effect.gen(function* () {
     yield* decodeNulFreeString(entry, 'Environment entry must be a NUL-free string')
     const separator = entry.indexOf('=')
-    if (separator <= minNonNegative) {
+    if (separator <= 0) {
       return yield* new ValidationError({ message: 'Environment entries must use NAME=value' })
     }
-    return [entry.slice(minNonNegative, separator), entry.slice(separator + separatorSkip)]
+    return [entry.slice(0, separator), entry.slice(separator + 1)]
   })
 
 export const validateUint8Array = (value: unknown, message: string): Effect.Effect<Uint8Array, ValidationError> =>
@@ -136,6 +128,6 @@ export const validateNonEmptyUint8Array = (
   value: unknown,
   message: string,
 ): Effect.Effect<Uint8Array, ValidationError> =>
-  value instanceof Uint8Array && value.byteLength > minNonNegative
+  value instanceof Uint8Array && value.byteLength > 0
     ? Effect.succeed(value)
     : Effect.fail(new ValidationError({ message }))

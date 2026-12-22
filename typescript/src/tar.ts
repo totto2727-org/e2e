@@ -1,9 +1,8 @@
-import { Effect, Predicate } from 'effect'
+import { Effect, Option, Predicate, String } from 'effect'
 
 import { UnkernelError } from './errors/unkernel-error.ts'
 
 const blockSize = 512
-const nameOffset = 0
 const nameMaxBytes = 100
 const modeOffset = 100
 const modeWidth = 8
@@ -25,14 +24,11 @@ const ustarMagicWidth = 6
 const ustarVersionOffset = 263
 const ustarVersionWidth = 2
 const endOfArchiveBlocks = 2
-const expectedFileCount = 1
-const singleByteOffset = 1
 const octalRadix = 8
 const byteMask = 0x80
 const byteBase = 256
 const asciiSpace = 32
 const asciiZero = 48
-const asciiNul = 0
 const asciiPaxExtended = 120
 const asciiPaxGlobal = 103
 const asciiGnuLongName = 76
@@ -43,44 +39,41 @@ const textDecoder = new TextDecoder()
 
 const writeAscii = (target: Uint8Array, range: { length: number; offset: number }, value: string): void => {
   const encoded = textEncoder.encode(value)
-  target.set(encoded.subarray(nameOffset, range.length), range.offset)
+  target.set(encoded.subarray(0, range.length), range.offset)
 }
 
 const writeOctal = (target: Uint8Array, range: { length: number; offset: number }, value: number): void => {
-  const digitsWidth = range.length - singleByteOffset
+  const digitsWidth = range.length - 1
   const digits = value.toString(octalRadix).padStart(digitsWidth, '0')
   writeAscii(target, { length: digitsWidth, offset: range.offset }, digits)
-  target[range.offset + digitsWidth] = asciiNul
+  target[range.offset + digitsWidth] = 0
 }
 
 const checksumBlock = (header: Uint8Array): number =>
-  header.reduce(
-    (sum, byte, index) => sum + (index >= checksumOffset && index < checksumEnd ? asciiSpace : byte),
-    asciiNul,
-  )
+  header.reduce((sum, byte, index) => sum + (index >= checksumOffset && index < checksumEnd ? asciiSpace : byte), 0)
 
 const buildHeader = (spec: { mode: number; name: string; size: number; typeFlag: string }): Uint8Array => {
   const header = new Uint8Array(blockSize)
-  writeAscii(header, { length: nameMaxBytes, offset: nameOffset }, spec.name)
+  writeAscii(header, { length: nameMaxBytes, offset: 0 }, spec.name)
   writeOctal(header, { length: modeWidth, offset: modeOffset }, spec.mode)
-  writeOctal(header, { length: idWidth, offset: uidOffset }, asciiNul)
-  writeOctal(header, { length: idWidth, offset: gidOffset }, asciiNul)
+  writeOctal(header, { length: idWidth, offset: uidOffset }, 0)
+  writeOctal(header, { length: idWidth, offset: gidOffset }, 0)
   writeOctal(header, { length: sizeWidth, offset: sizeOffset }, spec.size)
-  writeOctal(header, { length: mtimeWidth, offset: mtimeOffset }, asciiNul)
+  writeOctal(header, { length: mtimeWidth, offset: mtimeOffset }, 0)
   header.fill(asciiSpace, checksumOffset, checksumEnd)
-  header[typeFlagOffset] = spec.typeFlag.codePointAt(nameOffset) ?? asciiZero
+  header[typeFlagOffset] = spec.typeFlag.codePointAt(0) ?? asciiZero
   writeAscii(header, { length: ustarMagicWidth, offset: ustarMagicOffset }, 'ustar\0')
   writeAscii(header, { length: ustarVersionWidth, offset: ustarVersionOffset }, '00')
   const checksumText = checksumBlock(header).toString(octalRadix).padStart(checksumWidth, '0')
   writeAscii(header, { length: checksumWidth, offset: checksumOffset }, checksumText)
-  header[checksumNulOffset] = asciiNul
+  header[checksumNulOffset] = 0
   header[checksumSpaceOffset] = asciiSpace
   return header
 }
 
 const padToBlock = (bytes: Uint8Array): Uint8Array => {
   const remainder = bytes.byteLength % blockSize
-  if (remainder === asciiNul) {
+  if (remainder === 0) {
     return bytes
   }
   const padded = new Uint8Array(bytes.byteLength + (blockSize - remainder))
@@ -89,7 +82,7 @@ const padToBlock = (bytes: Uint8Array): Uint8Array => {
 }
 
 const concatBytes = (parts: Uint8Array[]): Uint8Array => {
-  const total = parts.reduce((acc, part) => acc + part.byteLength, asciiNul)
+  const total = parts.reduce((acc, part) => acc + part.byteLength, 0)
   const output = new Uint8Array(total)
   const writePart = (index: number, offset: number): void => {
     const part = parts[index]
@@ -97,22 +90,22 @@ const concatBytes = (parts: Uint8Array[]): Uint8Array => {
       return
     }
     output.set(part, offset)
-    writePart(index + singleByteOffset, offset + part.byteLength)
+    writePart(index + 1, offset + part.byteLength)
   }
-  writePart(nameOffset, nameOffset)
+  writePart(0, 0)
   return output
 }
 
 const computePaxRecordLength = (bodyLength: number, estimate: number): number => {
-  const next = bodyLength + String(estimate).length
+  const next = bodyLength + `${estimate}`.length
   return next === estimate ? estimate : computePaxRecordLength(bodyLength, next)
 }
 
 const encodePaxRecord = (key: string, value: string): Uint8Array => {
   const body = ` ${key}=${value}\n`
   const bodyLength = textEncoder.encode(body).byteLength
-  const total = computePaxRecordLength(bodyLength, bodyLength + String(bodyLength).length)
-  return textEncoder.encode(`${String(total)}${body}`)
+  const total = computePaxRecordLength(bodyLength, bodyLength + `${bodyLength}`.length)
+  return textEncoder.encode(`${total}${body}`)
 }
 
 export const encodeSingleFileTar = (name: string, bytes: Uint8Array, mode: number): Uint8Array => {
@@ -127,27 +120,25 @@ export const encodeSingleFileTar = (name: string, bytes: Uint8Array, mode: numbe
           ]
         })()
       : []
-  const headerName = nameBytes.byteLength > nameMaxBytes ? name.slice(nameOffset, nameMaxBytes) : name
+  const headerName = nameBytes.byteLength > nameMaxBytes ? name.slice(0, nameMaxBytes) : name
   const fileHeader = buildHeader({ mode, name: headerName, size: bytes.byteLength, typeFlag: '0' })
   return concatBytes([...paxParts, fileHeader, padToBlock(bytes), new Uint8Array(blockSize * endOfArchiveBlocks)])
 }
 
-const isZeroBlock = (block: Uint8Array): boolean => block.every((byte) => byte === asciiNul)
+const isZeroBlock = (block: Uint8Array): boolean => block.every((byte) => byte === 0)
 
 const parseOctal = (slice: Uint8Array): number | undefined => {
   const raw = textDecoder.decode(slice).replaceAll('\0', '').trim()
   if (!raw) {
-    return asciiNul
+    return 0
   }
   return /^[0-7]+$/u.test(raw) ? Number.parseInt(raw, octalRadix) : undefined
 }
 
 const parseHeaderSize = (header: Uint8Array): number | undefined => {
-  const first = header[sizeOffset] ?? asciiNul
+  const first = header[sizeOffset] ?? 0
   if (first >= byteMask) {
-    const size = header
-      .subarray(sizeOffset + singleByteOffset, sizeOffset + sizeWidth)
-      .reduce((acc, byte) => acc * byteBase + byte, asciiNul)
+    const size = header.subarray(sizeOffset + 1, sizeOffset + sizeWidth).reduce((acc, byte) => acc * byteBase + byte, 0)
     return Number.isSafeInteger(size) ? size : undefined
   }
   return parseOctal(header.subarray(sizeOffset, sizeOffset + sizeWidth))
@@ -157,16 +148,18 @@ const parsePaxSize = (payload: Uint8Array): number | undefined => {
   const match = textDecoder
     .decode(payload)
     .split('\n')
-    .map((line) => {
-      const space = line.indexOf(' ')
-      return space >= asciiNul ? line.slice(space + singleByteOffset) : ''
-    })
+    .map((line) =>
+      Option.match(String.indexOf(' ')(line), {
+        onNone: () => '',
+        onSome: (space) => line.slice(space + 1),
+      }),
+    )
     .find((entry) => entry.startsWith(paxSizePrefix))
   if (Predicate.isNullish(match)) {
     return undefined
   }
   const parsed = Number(match.slice(paxSizePrefix.length))
-  return Number.isSafeInteger(parsed) && parsed >= asciiNul ? parsed : undefined
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined
 }
 
 interface TarScanState {
@@ -203,7 +196,7 @@ const parseTarEntry = (
   return {
     nextOffset,
     payload: archive.subarray(payloadOffset, payloadOffset + size),
-    typeFlag: header[typeFlagOffset] ?? asciiNul,
+    typeFlag: header[typeFlagOffset] ?? 0,
   }
 }
 
@@ -241,7 +234,7 @@ const scanTarEntries = (
       invalidMessage,
     )
   }
-  if (entry.typeFlag !== asciiZero && entry.typeFlag !== asciiNul) {
+  if (entry.typeFlag !== asciiZero && entry.typeFlag !== 0) {
     return Effect.fail(new UnkernelError({ message: invalidMessage }))
   }
   return scanTarEntries(
@@ -256,16 +249,12 @@ export const decodeSingleFileTar = (
   invalidMessage = 'Expected one regular file in guest archive',
 ): Effect.Effect<Uint8Array, UnkernelError> =>
   Effect.gen(function* () {
-    if (archive.byteLength < blockSize || archive.byteLength % blockSize !== asciiNul) {
+    if (archive.byteLength < blockSize || archive.byteLength % blockSize !== 0) {
       return yield* new UnkernelError({ message: invalidMessage })
     }
-    const files = yield* scanTarEntries(
-      archive,
-      { files: [], offset: nameOffset, paxSizeOverride: undefined },
-      invalidMessage,
-    )
+    const files = yield* scanTarEntries(archive, { files: [], offset: 0, paxSizeOverride: undefined }, invalidMessage)
     const [file] = files
-    if (files.length !== expectedFileCount || Predicate.isNullish(file)) {
+    if (files.length !== 1 || Predicate.isNullish(file)) {
       return yield* new UnkernelError({ message: invalidMessage })
     }
     return file

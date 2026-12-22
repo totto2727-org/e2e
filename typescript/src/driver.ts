@@ -7,7 +7,7 @@ import { DriverProtocolError } from './errors/driver-protocol-error.ts'
 import type { ExecutionError } from './errors/execution-error.ts'
 import type { UnkernelError } from './errors/unkernel-error.ts'
 import type { ValidationError } from './errors/validation-error.ts'
-import { StagingDirectorySchema, isByteArray, validateNonEmptyUint8Array } from './schema.ts'
+import { StagingDirectorySchema, decodeJsonUnknown, isByteArray, validateNonEmptyUint8Array } from './schema.ts'
 
 export interface DriverCommand {
   args: string[]
@@ -39,7 +39,6 @@ export interface DriverInvocation {
   cleanup?: boolean
 }
 
-const successfulExitCode = 0
 const isStagingDirectory = Schema.is(StagingDirectorySchema)
 
 export const makeDriverState = (): Effect.Effect<Ref.Ref<DriverState>> =>
@@ -66,7 +65,7 @@ export const stageAndInstallDriver = (
     const installedPath = yield* Effect.gen(function* () {
       const directory = yield* host.run({ args: ['mktemp', '-d', '/tmp/caseyard-guest-driver-XXXXXXXXXX'] })
       const path = directory.stdout.trimEnd()
-      if (directory.exitCode !== successfulExitCode || !isStagingDirectory(path)) {
+      if (directory.exitCode !== 0 || !isStagingDirectory(path)) {
         return yield* new DriverInstallationError({ message: `Driver staging failed: ${directory.stderr}` })
       }
       const executablePath = `${path}/driver`
@@ -91,10 +90,9 @@ export const decodeDriverBytes = (value: unknown): Effect.Effect<Uint8Array, Dri
     : Effect.fail(new DriverProtocolError({ message: 'Invalid driver byte array' }))
 
 const decodeJson = (result: DriverExecResult): Effect.Effect<unknown, DriverJsonError> =>
-  Effect.try({
-    catch: (cause) => new DriverJsonError({ cause, message: `Invalid driver JSON: ${result.stderr}` }),
-    try: () => JSON.parse(result.stdout) as unknown,
-  })
+  decodeJsonUnknown(result.stdout).pipe(
+    Effect.mapError((cause) => new DriverJsonError({ cause, message: `Invalid driver JSON: ${result.stderr}` })),
+  )
 
 const decodeDriverEnvelope = (
   result: DriverExecResult,
@@ -108,7 +106,7 @@ const decodeDriverEnvelope = (
       }
       return yield* new DriverError({ message: response['error'], observation: response['observation'] })
     }
-    if (result.exitCode !== successfulExitCode || response['ok'] !== true || !('value' in response)) {
+    if (result.exitCode !== 0 || response['ok'] !== true || !('value' in response)) {
       return yield* new DriverProtocolError({ message: `Driver failed: ${result.stderr}` })
     }
     return response['value']

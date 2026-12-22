@@ -1,14 +1,11 @@
 import { Schema } from 'effect'
 
-const minExitCode = 0
-const minSignalNumber = 1
-
 export const TermiosEntrySchema = Schema.Union([Schema.Int, Schema.Array(Schema.Int)])
 
 export const TermiosSchema = Schema.Array(TermiosEntrySchema)
 
-const ExitCodeSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minExitCode))
-const SignalNumberSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minSignalNumber))
+const ExitCodeSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const SignalNumberSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
 export const TerminalStatusSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('running') }),

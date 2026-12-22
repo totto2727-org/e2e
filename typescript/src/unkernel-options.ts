@@ -13,7 +13,6 @@ const defaultFlakeRef = 'github:totto2727-org/unkernel-nixos/a42037596628c8487d4
 const defaultFlakeAttr = 'nixos-kw-init-slim'
 const defaultHostBinary = 'caseyard-host-driver-unkernel'
 const defaultPoolSize = 0
-const maxImageSources = 1
 
 export interface UnkernelOptions {
   flakeRef?: string
@@ -77,7 +76,7 @@ const resolveImageSources = (
       optionalPath(pathService, options?.flakeDir, 'flakeDir'),
     ])
     const selectedSources = [flakeRef, distroFile, flakeDir].filter((value) => Predicate.isString(value))
-    if (selectedSources.length > maxImageSources) {
+    if (selectedSources.length > 1) {
       return yield* new ValidationError({ message: 'Specify at most one of flakeRef, flakeDir, or distroFile' })
     }
     return {
