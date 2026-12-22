@@ -1,0 +1,333 @@
+fsl 5
+
+// Formal specification of Caseyard's language-independent Nix + unkernel-rs backend:
+// - Two-layer hash cache (ErofsKey -> SnapKey, where ErofsKey abstracts FlakeRef / Flake / DistroFile) with lock/building/failure rollback semantics
+// - Per-key cache hit reuse without redundant builds
+// - Concurrent exec per VM, explicit sudo without mutating default non-root user/home
+// - Two-stage cancellation (local Cancel blocks new work; close_vm drains guest execs)
+// - Clean per-case VM cloning, cross-case isolation, and verified re-cloning after close
+
+spec CaseyardUnkernelBackend {
+  type ErofsKey = 0..1
+  type SnapKey = 0..1
+  type VmId = 0..1
+  type BuildCount = 0..2
+  type HitCount = 0..2
+  type ExecCount = 0..2
+
+  enum CacheState { Empty, Building, Cached }
+  enum VmState { Free, Running, Cancelled, Closed }
+  enum UserRole { NonRootUser, RootViaSudo }
+  enum LastOutcome { None, AppExit, InfraError }
+
+  state {
+    erofs_state: Map<ErofsKey, CacheState>,
+    erofs_commits: Map<ErofsKey, BuildCount>,
+    erofs_failed: Map<ErofsKey, Bool>,
+
+    snap_erofs: Map<SnapKey, ErofsKey>,
+    snap_state: Map<SnapKey, CacheState>,
+    snap_commits: Map<SnapKey, BuildCount>,
+    snap_failed: Map<SnapKey, Bool>,
+    cache_hits: Map<SnapKey, HitCount>,
+
+    vm_state: Map<VmId, VmState>,
+    vm_snap: Map<VmId, SnapKey>,
+    vm_dirty: Map<VmId, Bool>,
+    vm_default_user: Map<VmId, UserRole>,
+    vm_default_home: Map<VmId, Bool>,
+    vm_last_cmd_role: Map<VmId, UserRole>,
+    vm_active_execs: Map<VmId, ExecCount>,
+    vm_last_outcome: Map<VmId, LastOutcome>,
+    vm_ever_closed: Map<VmId, Bool>,
+    vm_recloned: Map<VmId, Bool>
+  }
+
+  init {
+    forall e: ErofsKey {
+      erofs_state[e] = Empty
+      erofs_commits[e] = 0
+      erofs_failed[e] = false
+    }
+    snap_erofs[0] = 0
+    snap_erofs[1] = 1
+    forall s: SnapKey {
+      snap_state[s] = Empty
+      snap_commits[s] = 0
+      snap_failed[s] = false
+      cache_hits[s] = 0
+    }
+    forall v: VmId {
+      vm_state[v] = Free
+      vm_snap[v] = 0
+      vm_dirty[v] = false
+      vm_default_user[v] = NonRootUser
+      vm_default_home[v] = true
+      vm_last_cmd_role[v] = NonRootUser
+      vm_active_execs[v] = 0
+      vm_last_outcome[v] = None
+      vm_ever_closed[v] = false
+      vm_recloned[v] = false
+    }
+  }
+
+  // Acquire exclusive lock and start NixOS EROFS build on cache miss.
+  action begin_erofs_build(e: ErofsKey) {
+    requires erofs_state[e] == Empty
+    erofs_state[e] = Building
+    ensures erofs_state[e] == Building
+  }
+
+  // Atomically publish built EROFS into cache and release lock.
+  action commit_erofs_build(e: ErofsKey) {
+    requires erofs_state[e] == Building
+    requires erofs_commits[e] < 2
+    erofs_state[e] = Cached
+    erofs_commits[e] = erofs_commits[e] + 1
+    ensures erofs_state[e] == Cached
+    ensures erofs_commits[e] == old(erofs_commits[e]) + 1
+  }
+
+  // Abort failed EROFS build without polluting cache.
+  action fail_erofs_build(e: ErofsKey) {
+    requires erofs_state[e] == Building
+    erofs_state[e] = Empty
+    erofs_failed[e] = true
+    ensures erofs_state[e] == Empty
+    ensures erofs_commits[e] == old(erofs_commits[e])
+  }
+
+  // Acquire lock and start warmup boot + .ukram capture (requires cached EROFS).
+  action begin_snap_build(s: SnapKey) {
+    requires erofs_state[snap_erofs[s]] == Cached
+    requires snap_state[s] == Empty
+    snap_state[s] = Building
+    ensures snap_state[s] == Building
+  }
+
+  // Atomically publish .ukram snapshot into cache and release lock.
+  action commit_snap_build(s: SnapKey) {
+    requires snap_state[s] == Building
+    requires snap_commits[s] < 2
+    snap_state[s] = Cached
+    snap_commits[s] = snap_commits[s] + 1
+    ensures snap_state[s] == Cached
+    ensures snap_commits[s] == old(snap_commits[s]) + 1
+  }
+
+  // Abort failed warmup/.ukram capture without polluting cache.
+  action fail_snap_build(s: SnapKey) {
+    requires snap_state[s] == Building
+    snap_state[s] = Empty
+    snap_failed[s] = true
+    ensures snap_state[s] == Empty
+    ensures snap_commits[s] == old(snap_commits[s])
+  }
+
+  // Prepare an already-cached snapshot key: reuse both EROFS and .ukram without rebuilding.
+  action prepare_cache_hit(s: SnapKey) {
+    requires erofs_state[snap_erofs[s]] == Cached
+    requires snap_state[s] == Cached
+    requires cache_hits[s] < 2
+    cache_hits[s] = cache_hits[s] + 1
+    ensures erofs_commits[snap_erofs[s]] == old(erofs_commits[snap_erofs[s]])
+    ensures snap_commits[s] == old(snap_commits[s])
+  }
+
+  // Clone a fresh, isolated guest VM from a cached .ukram RAM snapshot.
+  action clone_vm(v: VmId, s: SnapKey) {
+    requires vm_state[v] == Free or vm_state[v] == Closed
+    requires erofs_state[snap_erofs[s]] == Cached
+    requires snap_state[s] == Cached
+    if (vm_state[v] == Closed) {
+      vm_recloned[v] = true
+    }
+    vm_state[v] = Running
+    vm_snap[v] = s
+    vm_dirty[v] = false
+    vm_default_user[v] = NonRootUser
+    vm_default_home[v] = true
+    vm_last_cmd_role[v] = NonRootUser
+    vm_active_execs[v] = 0
+    vm_last_outcome[v] = None
+    ensures vm_state[v] == Running
+    ensures not vm_dirty[v]
+    ensures vm_active_execs[v] == 0
+    ensures vm_default_user[v] == NonRootUser
+    ensures vm_default_home[v]
+  }
+
+  // Start a command on a running VM (supports concurrent exec; explicit sudo never mutates default user).
+  action start_exec(v: VmId, role: UserRole) {
+    requires vm_state[v] == Running
+    requires vm_active_execs[v] < 2
+    vm_active_execs[v] = vm_active_execs[v] + 1
+    vm_last_cmd_role[v] = role
+    ensures vm_active_execs[v] == old(vm_active_execs[v]) + 1
+    ensures vm_default_user[v] == NonRootUser
+  }
+
+  // Complete an active command normally (exit 0 or nonzero application exit -> AppExit).
+  action finish_exec_app_exit(v: VmId) {
+    requires vm_state[v] == Running
+    requires vm_active_execs[v] > 0
+    vm_active_execs[v] = vm_active_execs[v] - 1
+    vm_last_outcome[v] = AppExit
+    ensures vm_active_execs[v] == old(vm_active_execs[v]) - 1
+    ensures vm_last_outcome[v] == AppExit
+  }
+
+  // Command terminated by signal (exit_code: None, signal: Some -> InfraError).
+  action finish_exec_signal(v: VmId) {
+    requires vm_state[v] == Running
+    requires vm_active_execs[v] > 0
+    vm_active_execs[v] = vm_active_execs[v] - 1
+    vm_last_outcome[v] = InfraError
+    ensures vm_active_execs[v] == old(vm_active_execs[v]) - 1
+    ensures vm_last_outcome[v] == InfraError
+  }
+
+  // Mutate guest filesystem (write_file or command side effect); strictly isolated to VM v.
+  action mutate_vm_fs(v: VmId) {
+    requires vm_state[v] == Running
+    vm_dirty[v] = true
+    ensures vm_dirty[v]
+    ensures forall other: VmId { other == v or vm_dirty[other] == old(vm_dirty[other]) }
+  }
+
+  // Stage 1 cancellation: caller AbortSignal/deadline marks VM Cancelled and blocks new work;
+  // in-flight guest execs continue until Stage 2 (close_vm -> vm.shutdown()).
+  action cancel_vm(v: VmId) {
+    requires vm_state[v] == Running
+    vm_state[v] = Cancelled
+    if (vm_active_execs[v] > 0) {
+      vm_last_outcome[v] = InfraError
+    }
+    ensures vm_state[v] == Cancelled
+  }
+
+  // Stage 2 teardown: vm.shutdown() drains all guest execs and releases cloned VM.
+  action close_vm(v: VmId) {
+    requires vm_state[v] == Running or vm_state[v] == Cancelled
+    vm_state[v] = Closed
+    vm_active_execs[v] = 0
+    vm_dirty[v] = false
+    vm_ever_closed[v] = true
+    ensures vm_state[v] == Closed
+    ensures vm_active_execs[v] == 0
+    ensures not vm_dirty[v]
+  }
+
+  // Safety invariants
+  invariant SnapshotRequiresErofs {
+    forall s: SnapKey {
+      (snap_state[s] == Building or snap_state[s] == Cached) => erofs_state[snap_erofs[s]] == Cached
+    }
+  }
+
+  invariant DeterministicSingleCommitPerHash {
+    forall e: ErofsKey {
+      (erofs_state[e] == Cached) == (erofs_commits[e] == 1) and erofs_commits[e] <= 1
+    }
+  }
+
+  invariant DeterministicSingleSnapCommitPerHash {
+    forall s: SnapKey {
+      (snap_state[s] == Cached) == (snap_commits[s] == 1) and snap_commits[s] <= 1
+    }
+  }
+
+  invariant CacheHitsRequireCachedSnap {
+    forall s: SnapKey {
+      cache_hits[s] > 0 => (snap_state[s] == Cached and erofs_state[snap_erofs[s]] == Cached)
+    }
+  }
+
+  invariant RunningVmUsesCachedSnapshot {
+    forall v: VmId {
+      vm_state[v] == Running => (snap_state[vm_snap[v]] == Cached and erofs_state[snap_erofs[vm_snap[v]]] == Cached)
+    }
+  }
+
+  invariant DefaultUserIsAlwaysNonRootInHome {
+    forall v: VmId {
+      vm_state[v] == Running => (vm_default_user[v] == NonRootUser and vm_default_home[v])
+    }
+  }
+
+  invariant ClosedOrFreeVmIsCleanAndIdle {
+    forall v: VmId {
+      (vm_state[v] == Free or vm_state[v] == Closed) => (not vm_dirty[v] and vm_active_execs[v] == 0)
+    }
+  }
+
+  invariant ClosedImpliesEverClosed {
+    forall v: VmId { vm_state[v] == Closed => vm_ever_closed[v] }
+  }
+
+  invariant ReclonedRequiresEverClosed {
+    forall v: VmId { vm_recloned[v] => vm_ever_closed[v] }
+  }
+
+  // Two-state safety properties
+  trans CancelledNeverExecutesDirectly {
+    forall v: VmId { old(vm_state[v]) == Cancelled => vm_state[v] != Running }
+  }
+
+  trans CancelledNeverStartsNewExec {
+    forall v: VmId { old(vm_state[v]) == Cancelled => vm_active_execs[v] <= old(vm_active_execs[v]) }
+  }
+
+  trans RunningVmNeverOverwrittenByReclone {
+    forall v: VmId {
+      (old(vm_state[v]) == Running and vm_state[v] == Running) => (
+        vm_snap[v] == old(vm_snap[v]) and vm_recloned[v] == old(vm_recloned[v])
+      )
+    }
+  }
+
+  trans ClosedVmCannotTransitionToCancelled {
+    forall v: VmId { old(vm_state[v]) == Closed => vm_state[v] != Cancelled }
+  }
+
+  trans FreeVmCannotTransitionToClosedOrCancelled {
+    forall v: VmId { old(vm_state[v]) == Free => (vm_state[v] == Free or vm_state[v] == Running) }
+  }
+
+  // Reachability witnesses (every major path & action exercised)
+  reachable CacheHitAfterWarmup {
+    cache_hits[0] > 0 and erofs_commits[0] == 1 and snap_commits[0] == 1
+  }
+
+  reachable FailedBuildLeavesCacheClean {
+    erofs_failed[0] and erofs_state[0] == Empty and erofs_commits[0] == 0
+  }
+
+  reachable FailedSnapLeavesCacheClean {
+    snap_failed[0] and snap_state[0] == Empty and snap_commits[0] == 0
+  }
+
+  reachable ConcurrentExecAndSudoPreservesDefaultUser {
+    vm_state[0] == Running and vm_active_execs[0] == 2 and vm_last_cmd_role[0] == RootViaSudo and vm_default_user[0] == NonRootUser
+  }
+
+  reachable NormalAppExitCompletes {
+    vm_state[0] == Running and vm_last_outcome[0] == AppExit and vm_active_execs[0] == 0
+  }
+
+  reachable SignalExitProducesInfraError {
+    vm_state[0] == Running and vm_last_outcome[0] == InfraError and vm_active_execs[0] == 0
+  }
+
+  reachable IsolatedSiblingClones {
+    vm_state[0] == Running and vm_state[1] == Running and vm_dirty[0] and not vm_dirty[1]
+  }
+
+  reachable CancelThenCloseDrainsExec {
+    vm_state[0] == Closed and vm_last_outcome[0] == InfraError and vm_active_execs[0] == 0
+  }
+
+  reachable CleanRecloneAfterClose {
+    vm_state[0] == Running and vm_ever_closed[0] and vm_recloned[0] and not vm_dirty[0]
+  }
+}

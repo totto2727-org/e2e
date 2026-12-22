@@ -8,7 +8,7 @@ import (
 
 func TestPrintsGreetingScenario(t *testing.T) {
 	t.Parallel()
-	environment := cli.NewEnvironment(t, "example-cli:local")
+	environment := cli.NewEnvironment(t, cli.UnkernelOptions{})
 	result, err := environment.Run(cli.Command{Args: []string{"echo", "hello from e2e"}})
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +25,7 @@ func TestPrintsGreetingScenario(t *testing.T) {
 
 func TestReturnsExpectedFailureScenario(t *testing.T) {
 	t.Parallel()
-	environment := cli.NewEnvironment(t, "example-cli:local")
+	environment := cli.NewEnvironment(t, cli.UnkernelOptions{})
 	result, err := environment.Run(cli.Command{Args: []string{"false"}})
 	if err != nil {
 		t.Fatal(err)

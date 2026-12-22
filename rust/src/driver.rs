@@ -46,7 +46,7 @@ pub(crate) async fn invoke<T: DeserializeOwned>(
 }
 
 impl Environment {
-    /// Install a caller-built static Linux helper matching the container architecture once.
+    /// Install a caller-built static Linux helper matching the guest architecture once.
     /// Its private executable and staging directory live only inside this environment.
     ///
     /// # Errors
@@ -63,7 +63,7 @@ impl Environment {
             .run(Command::new([
                 "mktemp",
                 "-d",
-                "/tmp/caseyard-driver-XXXXXXXXXX",
+                "/tmp/caseyard-guest-driver-XXXXXXXXXX",
             ]))
             .await?;
         if result.exit_code != 0 || !result.stderr.is_empty() {
@@ -76,13 +76,13 @@ impl Environment {
             .ok()
             .and_then(|value| value.strip_suffix('\n'))
             .filter(|value| {
-                value.starts_with("/tmp/caseyard-driver-")
+                value.starts_with("/tmp/caseyard-guest-driver-")
                     && !value[5..].contains('/')
                     && !value.contains(['\n', '\r', '\0'])
             })
             .ok_or_else(|| protocol("invalid driver staging directory".into(), &result))?;
         let path = format!("{directory}/driver");
-        // Docker uploads may be root-owned even for a nonroot image user.
+        // Stage with executable mode 0755 directly in the archive.
         self.write_file_mode(&path, bytes, 0o755).await?;
         *installed = Some(path);
         Ok(())
@@ -146,7 +146,7 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn missing_empty_and_duplicate_install_fail_without_docker() -> Result<(), Error> {
+    async fn missing_empty_and_duplicate_install_fail_without_host() -> Result<(), Error> {
         let env = crate::tests::disconnected_environment()?;
         assert!(matches!(
             env.install_driver(&[]).await,

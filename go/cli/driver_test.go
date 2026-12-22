@@ -13,7 +13,7 @@ func TestInstallDriver_private_installation_is_once_only(t *testing.T) {
 	if err := environment.InstallDriver([]byte{0, 255, 1}); err != nil {
 		t.Fatal(err)
 	}
-	if environment.driverPath != "/tmp/caseyard-driver-owned/driver" || container.copiedPath != environment.driverPath || string(container.copiedContent) != string([]byte{0, 255, 1}) || container.copiedMode != 0o755 {
+	if environment.driverPath != "/tmp/caseyard-guest-driver-owned/driver" || container.copiedPath != environment.driverPath || string(container.copiedContent) != string([]byte{0, 255, 1}) || container.copiedMode != 0o755 {
 		t.Fatalf("installation path=%q content=%v mode=%o", container.copiedPath, container.copiedContent, container.copiedMode)
 	}
 	if err := environment.InstallDriver([]byte("replacement")); err == nil {
@@ -52,7 +52,7 @@ func TestInstallDriver_rejects_empty_and_cleans_partial_installation(t *testing.
 			}
 			if test.name == "transfer" {
 				last := test.container.commands[len(test.container.commands)-1]
-				if strings.Join(last.Args, " ") != "rm -rf -- /tmp/caseyard-driver-owned" {
+				if strings.Join(last.Args, " ") != "rm -rf -- /tmp/caseyard-guest-driver-owned" {
 					t.Fatalf("cleanup=%+v", last)
 				}
 			}
@@ -72,7 +72,7 @@ func (c *installDriverContainer) Run(_ context.Context, command Command) (Result
 	if command.Args[0] == "mktemp" {
 		directory := c.directory
 		if directory == "" {
-			directory = "/tmp/caseyard-driver-owned\n"
+			directory = "/tmp/caseyard-guest-driver-owned\n"
 		}
 		return Result{Stdout: directory, ExitCode: c.createExit}, nil
 	}

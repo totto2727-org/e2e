@@ -1,30 +1,18 @@
 use super::*;
 use std::{
     io::Read,
-    sync::atomic::{AtomicBool, Ordering},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[allow(clippy::unnecessary_wraps)]
 pub(super) fn disconnected_environment() -> Result<Environment, Error> {
-    Ok(Environment {
-        container: Weak::new(),
-        docker: bollard::Docker::connect_with_custom_transport(
-            |request: bollard::BollardRequest| async move {
-                panic!(
-                    "disconnected fixture issued a Docker request: {}",
-                    request.uri()
-                )
-            },
-            Some("http://disconnected.invalid"),
-            1,
-            bollard::API_DEFAULT_VERSION,
-        )?,
-        id: "native-no-container".into(),
-        deadline: Instant::now() + CASE_BUDGET,
-        cancel: CancellationToken::new(),
-        driver: Arc::new(tokio::sync::Mutex::new(None)),
-    })
+    Ok(Environment::disconnected())
 }
 
 #[test]
@@ -67,10 +55,19 @@ fn environment_values_preserve_empty_values_and_equals() -> TestResult {
     Ok(())
 }
 #[tokio::test]
-async fn invalid_image_is_rejected_before_docker_access() {
-    for image in ["", "invalid\0image"] {
+async fn invalid_options_are_rejected_before_host_access() {
+    for opts in [
+        UnkernelOptions {
+            flake_attr: String::new(),
+            ..UnkernelOptions::default()
+        },
+        UnkernelOptions {
+            user: "invalid\0user".into(),
+            ..UnkernelOptions::default()
+        },
+    ] {
         assert!(matches!(
-            with_environment(image, |_| async { Ok::<_, Error>(()) }).await,
+            with_environment(&opts, |_| async { Ok::<_, Error>(()) }).await,
             Err(ScopeError::Infrastructure(Error::InvalidInput(_)))
         ));
     }
@@ -78,7 +75,8 @@ async fn invalid_image_is_rejected_before_docker_access() {
 #[test]
 fn native_scope_accepts_borrowed_non_send_callbacks() {
     let value = std::rc::Rc::new(String::from("borrowed"));
-    let future = with_environment("", |_| async { Ok::<_, Error>(&value) });
+    let opts = UnkernelOptions::default();
+    let future = with_environment(&opts, |_| async { Ok::<_, Error>(&value) });
     drop(future);
     assert_eq!(&**value, "borrowed");
 }
@@ -193,43 +191,10 @@ async fn deadline_drops_pending_operation() {
     assert!(matches!(result, Err(Error::Deadline)));
     assert!(dropped.load(Ordering::SeqCst));
 }
-#[tokio::test]
-async fn cancellation_releases_operation_read_lock_before_cleanup() -> TestResult {
-    let owner: Container = Arc::new(RwLock::new(None));
-    let cancel = CancellationToken::new();
-    let held = owner.read().await;
-    let operation = bounded(Instant::now() + CASE_BUDGET, &cancel, async {
-        let _held = held;
-        futures_util::future::pending::<Result<(), Error>>().await
-    });
-    cancel.cancel();
-    let (result, cleanup) = tokio::join!(operation, cleanup(&owner, "empty-native-scope"));
-    assert!(matches!(result, Err(Error::Cancelled)));
-    cleanup?;
-    Ok(())
-}
-#[tokio::test(start_paused = true)]
-async fn cleanup_does_not_wait_forever_for_unpolled_operation() {
-    let owner: Container = Arc::new(RwLock::new(None));
-    let _held = owner.read().await;
-    let Err(Error::Cleanup { resource, cause }) = cleanup(&owner, "blocked-native-scope").await
-    else {
-        panic!("expected bounded cleanup lock wait")
-    };
-    assert_eq!(resource, "blocked-native-scope");
-    assert!(matches!(*cause, Error::Deadline));
-}
 #[test]
 fn scope_drop_cancels_escaped_operation_tokens() {
     let cancel = CancellationToken::new();
     let escaped = cancel.clone();
     drop(CancelOnDrop(cancel));
     assert!(escaped.is_cancelled());
-}
-#[test]
-fn weak_handles_do_not_extend_scope_ownership() {
-    let owner: Container = Arc::new(RwLock::new(None));
-    let escaped = Arc::downgrade(&owner);
-    drop(owner);
-    assert!(escaped.upgrade().is_none());
 }

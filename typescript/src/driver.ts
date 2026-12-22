@@ -1,156 +1,139 @@
-import { Data, Predicate, Schema } from 'effect'
+import { Effect, Option, Predicate, Ref, Schema } from 'effect'
 
-import { DriverInstallationError } from './driver-installation-error.ts'
-import { DriverJsonError } from './driver-json-error.ts'
-import { DriverProtocolError } from './driver-protocol-error.ts'
-import type { Command, Environment, Result } from './environment.ts'
+import { DriverError } from './errors/driver-error.ts'
+import { DriverInstallationError } from './errors/driver-installation-error.ts'
+import { DriverJsonError } from './errors/driver-json-error.ts'
+import { DriverProtocolError } from './errors/driver-protocol-error.ts'
+import type { ExecutionError } from './errors/execution-error.ts'
+import type { UnkernelError } from './errors/unkernel-error.ts'
+import type { ValidationError } from './errors/validation-error.ts'
+import { StagingDirectorySchema, decodeJsonUnknown, isByteArray, validateNonEmptyUint8Array } from './schema.ts'
 
-const installed = new WeakMap<Environment, string>()
-const installing = new WeakSet<Environment>()
-const writers = new WeakMap<Environment, (path: string, bytes: Uint8Array) => Promise<void>>()
-const cleanupExecutors = new WeakMap<Environment, (command: Command, signal: AbortSignal) => Promise<Result>>()
-const successfulExitCode = 0
-const minByteValue = 0
-const maxByteValue = 255
-
-const isStagingDirectory = Schema.is(Schema.String.check(Schema.isPattern(/^\/tmp\/caseyard-driver-[A-Za-z0-9]+$/u)))
-
-const stageDriverPath = async (environment: Environment): Promise<string> => {
-  const directory = await environment.run({ args: ['mktemp', '-d', '/tmp/caseyard-driver-XXXXXXXXXX'] })
-  const path = directory.stdout.trimEnd()
-  if (directory.exitCode !== successfulExitCode || !isStagingDirectory(path)) {
-    throw new DriverInstallationError({ message: `Driver staging failed: ${directory.stderr}` })
-  }
-  return `${path}/driver`
+export interface DriverCommand {
+  args: string[]
+  workingDir?: string
+  env?: string[]
 }
 
-export const registerDriverCleanup = (
-  environment: Environment,
-  execute: (command: Command, signal: AbortSignal) => Promise<Result>,
-): void => {
-  cleanupExecutors.set(environment, execute)
+export interface DriverExecResult {
+  exitCode: number
+  stdout: string
+  stderr: string
 }
 
-export const registerDriverWriter = (
-  environment: Environment,
-  write: (path: string, bytes: Uint8Array) => Promise<void>,
-): void => {
-  writers.set(environment, write)
+export interface DriverState {
+  phase: 'idle' | 'installing' | 'installed'
+  executablePath: Option.Option<string>
 }
 
-const prepareDriverInstallation = (
-  environment: Environment,
-  executable: Uint8Array,
-): { bytes: Buffer; write: (path: string, bytes: Uint8Array) => Promise<void> } => {
-  if (!(executable instanceof Uint8Array) || !executable.byteLength) {
-    // oxlint-disable-next-line rules/require-tagged-error -- installDriver rejects empty binaries with TypeError before staging.
-    throw new TypeError('Driver executable must be nonempty bytes')
-  }
-  environment.signal.throwIfAborted()
-  if (installed.has(environment) || installing.has(environment)) {
-    throw new DriverInstallationError({ message: 'Driver already installed in this environment' })
-  }
-  const bytes = Buffer.from(executable)
-  const write = writers.get(environment)
-  if (!write) {
-    // oxlint-disable-next-line rules/require-tagged-error -- installDriver rejects foreign environments with TypeError.
-    throw new TypeError('Driver installation requires a Caseyard environment')
-  }
-  return { bytes, write }
-}
-
-/**
- * Stage a caller-built Linux driver inside this environment. The container owns its lifetime.
- *
- * @param {Environment} environment Caseyard container that receives the driver.
- * @param {Uint8Array} executable Bytes of the Linux executable for the container architecture.
- */
-export const installDriver = async (environment: Environment, executable: Uint8Array): Promise<void> => {
-  const { bytes, write } = prepareDriverInstallation(environment, executable)
-  installing.add(environment)
-  try {
-    const executablePath = await stageDriverPath(environment)
-    await write(executablePath, bytes)
-    installed.set(environment, executablePath)
-  } finally {
-    installing.delete(environment)
-  }
-}
-
-export class DriverError extends Data.TaggedError('DriverError')<{ message: string; observation: unknown }> {}
-
-export const driverRecord = (value: unknown): Record<string, unknown> => {
-  if (!Predicate.isObject(value)) {
-    throw new DriverProtocolError({ message: 'Invalid driver response' })
-  }
-  return value
-}
-
-export const driverBytes = (value: unknown): Buffer => {
-  if (
-    !Array.isArray(value) ||
-    !value.every(
-      (item: unknown) =>
-        Predicate.isNumber(item) && Number.isInteger(item) && item >= minByteValue && item <= maxByteValue,
-    )
-  ) {
-    throw new DriverProtocolError({ message: 'Invalid driver byte array' })
-  }
-  return Buffer.from(value)
-}
-
-const decodeResponse = (result: Result): unknown => {
-  try {
-    return JSON.parse(result.stdout)
-  } catch (error) {
-    throw new DriverJsonError({ cause: error, message: `Invalid driver JSON: ${result.stderr}` })
-  }
+export interface DriverHost {
+  state: Ref.Ref<DriverState>
+  run: (command: DriverCommand) => Effect.Effect<DriverExecResult, ExecutionError | ValidationError>
+  runCleanup: (command: DriverCommand) => Effect.Effect<DriverExecResult, ExecutionError | ValidationError>
+  writeExecutable: (path: string, bytes: Uint8Array) => Effect.Effect<void, UnkernelError | ValidationError>
 }
 
 export interface DriverInvocation {
   request: object
-  command?: Command
-  cleanupSignal?: AbortSignal
+  command?: DriverCommand
+  cleanup?: boolean
 }
 
-const requireDriver = (environment: Environment): string => {
-  const executable = installed.get(environment)
-  if (Predicate.isNullish(executable)) {
-    throw new DriverInstallationError({ message: 'Call installDriver before using snapshots or terminals' })
-  }
-  return executable
-}
+const isStagingDirectory = Schema.is(StagingDirectorySchema)
 
-const driverResponse = (result: Result): unknown => {
-  const response = driverRecord(decodeResponse(result))
-  if (response['ok'] === false) {
-    if (!Predicate.isString(response['error'])) {
-      throw new DriverProtocolError({ message: 'Invalid driver error' })
+export const makeDriverState = (): Effect.Effect<Ref.Ref<DriverState>> =>
+  Ref.make<DriverState>({ executablePath: Option.none(), phase: 'idle' })
+
+export const stageAndInstallDriver = (
+  host: DriverHost,
+  executable: Uint8Array,
+): Effect.Effect<void, DriverInstallationError | ExecutionError | UnkernelError | ValidationError> =>
+  Effect.gen(function* () {
+    const validated = yield* validateNonEmptyUint8Array(executable, 'Driver executable must be nonempty bytes')
+    const claimed = yield* Ref.modify(host.state, (current) => {
+      if (current.phase !== 'idle') {
+        return [false, current] as const
+      }
+      return [true, { executablePath: Option.none(), phase: 'installing' as const }] as const
+    })
+    if (!claimed) {
+      yield* new DriverInstallationError({ message: 'Driver already installed in this environment' })
     }
-    throw new DriverError({ message: response['error'], observation: response['observation'] })
-  }
-  if (result.exitCode !== successfulExitCode || response['ok'] !== true || !('value' in response)) {
-    throw new DriverProtocolError({ message: `Driver failed: ${result.stderr}` })
-  }
-  return response['value']
-}
+    const bytes = new Uint8Array(validated)
+    const idleState: DriverState = { executablePath: Option.none(), phase: 'idle' }
+    const resetIdle = Ref.set(host.state, idleState)
+    const installedPath = yield* Effect.gen(function* () {
+      const directory = yield* host.run({ args: ['mktemp', '-d', '/tmp/caseyard-guest-driver-XXXXXXXXXX'] })
+      const path = directory.stdout.trimEnd()
+      if (directory.exitCode !== 0 || !isStagingDirectory(path)) {
+        return yield* new DriverInstallationError({ message: `Driver staging failed: ${directory.stderr}` })
+      }
+      const executablePath = `${path}/driver`
+      yield* host.writeExecutable(executablePath, bytes)
+      return executablePath
+    }).pipe(
+      Effect.tapError(() => resetIdle),
+      Effect.onInterrupt(() => resetIdle),
+    )
+    const installedState: DriverState = { executablePath: Option.some(installedPath), phase: 'installed' }
+    yield* Ref.set(host.state, installedState)
+  })
 
-export const invokeDriver = async (
-  environment: Environment,
+export const decodeDriverRecord = (value: unknown): Effect.Effect<Record<string, unknown>, DriverProtocolError> =>
+  Predicate.isObject(value)
+    ? Effect.succeed(value)
+    : Effect.fail(new DriverProtocolError({ message: 'Invalid driver response' }))
+
+export const decodeDriverBytes = (value: unknown): Effect.Effect<Uint8Array, DriverProtocolError> =>
+  isByteArray(value)
+    ? Effect.succeed(Uint8Array.from(value))
+    : Effect.fail(new DriverProtocolError({ message: 'Invalid driver byte array' }))
+
+const decodeJson = (result: DriverExecResult): Effect.Effect<unknown, DriverJsonError> =>
+  decodeJsonUnknown(result.stdout).pipe(
+    Effect.mapError((cause) => new DriverJsonError({ cause, message: `Invalid driver JSON: ${result.stderr}` })),
+  )
+
+const decodeDriverEnvelope = (
+  result: DriverExecResult,
+): Effect.Effect<unknown, DriverError | DriverJsonError | DriverProtocolError> =>
+  Effect.gen(function* () {
+    const raw = yield* decodeJson(result)
+    const response = yield* decodeDriverRecord(raw)
+    if (response['ok'] === false) {
+      if (!Predicate.isString(response['error'])) {
+        return yield* new DriverProtocolError({ message: 'Invalid driver error' })
+      }
+      return yield* new DriverError({ message: response['error'], observation: response['observation'] })
+    }
+    if (result.exitCode !== 0 || response['ok'] !== true || !('value' in response)) {
+      return yield* new DriverProtocolError({ message: `Driver failed: ${result.stderr}` })
+    }
+    return response['value']
+  })
+
+export const invokeDriver = (
+  host: DriverHost,
   mode: 'snapshot' | 'start' | 'request',
-  { request, command, cleanupSignal }: DriverInvocation,
-): Promise<unknown> => {
-  const signal = cleanupSignal ?? environment.signal
-  signal.throwIfAborted()
-  const invocation: Command = {
-    args: [requireDriver(environment), mode, JSON.stringify(request)],
-    ...(Predicate.isNullish(command?.workingDir) ? undefined : { workingDir: command.workingDir }),
-    ...(Predicate.isNullish(command?.env) ? undefined : { env: command.env }),
-  }
-  const cleanup = cleanupExecutors.get(environment)
-  if (cleanupSignal && !cleanup) {
-    throw new DriverInstallationError({ message: 'Missing driver cleanup executor' })
-  }
-  const result = cleanupSignal && cleanup ? await cleanup(invocation, cleanupSignal) : await environment.run(invocation)
-  return driverResponse(result)
-}
+  invocation: DriverInvocation,
+): Effect.Effect<
+  unknown,
+  DriverError | DriverInstallationError | DriverJsonError | DriverProtocolError | ExecutionError | ValidationError
+> =>
+  Effect.gen(function* () {
+    const state = yield* Ref.get(host.state)
+    const executable = yield* Option.match(state.executablePath, {
+      onNone: () =>
+        Effect.fail(new DriverInstallationError({ message: 'Call installDriver before using snapshots or terminals' })),
+      onSome: (path) => Effect.succeed(path),
+    })
+    const command: DriverCommand = {
+      args: [executable, mode, JSON.stringify(invocation.request)],
+      ...(Predicate.isNullish(invocation.command?.workingDir)
+        ? undefined
+        : { workingDir: invocation.command.workingDir }),
+      ...(Predicate.isNullish(invocation.command?.env) ? undefined : { env: invocation.command.env }),
+    }
+    const result = invocation.cleanup === true ? yield* host.runCleanup(command) : yield* host.run(command)
+    return yield* decodeDriverEnvelope(result)
+  })

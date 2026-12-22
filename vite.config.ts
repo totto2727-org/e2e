@@ -36,9 +36,7 @@ export default defineConfig({
       },
       ci: { command: '', dependsOn: ['check'] },
       e2e: {
-        cache: false,
         command: 'vp run -r --concurrency-limit 1 e2e',
-        dependsOn: ['pree2e'],
       },
       fix: {
         command: '',
@@ -46,12 +44,6 @@ export default defineConfig({
       },
       'fix:nixfmt': { cache: true, command: 'nixfmt flake.nix' },
       'fix:vp': { cache: true, command: 'vp check --fix', dependsOn: ['@totto2727/caseyard#fix'] },
-      pree2e: {
-        cache: false,
-        command:
-          'docker build --tag e2e-example:local fixtures/cli && docker build --target nonroot --tag e2e-example-nonroot:local fixtures/cli',
-        dependsOn: ['@totto2727/caseyard-go#build:driver'],
-      },
     },
   },
 })

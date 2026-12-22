@@ -22,16 +22,16 @@ Verify that the local CLI image prints the exact caller-visible greeting success
 
 ### Preconditions and fixtures
 
-- The caller has built `example-cli:local` with `echo`, `false`, and a default entrypoint that keeps the container running.
-- The consumer test suite depends on the published `caseyard` package from Hackage and imports `Test.CLI.E2E`.
-- The Hspec `it "prints greeting"` body calls `withEnvironment`, creating a fresh container and a private stopped image lease only when that example executes.
+- Nix and `caseyard-host-driver-unkernel` are available, using the default pinned `totto2727-org/unkernel-nixos` `v0.2.1` (`nixos-kw-init-slim`) guest image.
+- The consumer test suite depends on the `caseyard` package and imports `Test.CLI.E2E`.
+- The Hspec `it "prints greeting"` body calls `withEnvironment defaultUnkernelOptions`, cloning a fresh guest VM from the cached `.ukram` snapshot only when that example executes.
 
 ### Execution flow
 
-1. Inside Hspec `it "prints greeting"`, call `withEnvironment "example-cli:local"` with an inline callback containing the command and assertion.
-2. Execute argv `["echo", "hello from e2e"]` through `run`, using the image working directory and no environment overrides.
+1. Inside Hspec `it "prints greeting"`, call `withEnvironment defaultUnkernelOptions` with an inline callback containing the command and assertion.
+2. Execute argv `["echo", "hello from e2e"]` through `run`, using the default `/home/user` working directory and no environment overrides.
 3. Compare the actual result with Hspec `shouldReturn` and `Result 0 "hello from e2e\n" ""`.
-4. `withEnvironment` removes this invocation's running container and stopped lease before returning or rethrowing the original example exception.
+4. `withEnvironment` closes this invocation's cloned VM and reaps the host process before returning or rethrowing the original example exception.
 
 ### Expected results
 
@@ -47,7 +47,7 @@ Verify that the local CLI image prints the exact caller-visible greeting success
 - `OverloadedStrings` supplies the ASCII `ByteString` expectations, not synthetic command output.
 - Hspec compares every result field exactly. The library propagates infrastructure failures.
 - Hspec owns scheduling. This sample is sequential by default, and a consumer can use Hspec `parallel` and `--jobs N` for independent examples.
-- Hspec `--match` selects actual execution and `--dry-run` performs no Docker operations. There is no pre-run outcome aggregation.
+- Hspec `--match` selects actual execution and `--dry-run` performs no VM operations. There is no pre-run outcome aggregation.
 
 ## `returns expected failure`
 
@@ -69,13 +69,13 @@ Verify that a nonzero application result is observable and can be asserted as th
 
 ### Preconditions and fixtures
 
-- The caller has built the local `example-cli:local` image with `false` and a long-running default entrypoint.
-- The standard Hspec `it "returns expected failure"` calls `withEnvironment` to create its own fresh container and stopped lease, not the greeting container or lease.
+- Nix and `caseyard-host-driver-unkernel` are available, providing `false` in the default `nixos-kw-init-slim` guest image.
+- The standard Hspec `it "returns expected failure"` calls `withEnvironment defaultUnkernelOptions` to clone its own fresh guest VM, isolated from the greeting test.
 
 ### Execution flow
 
-1. Inside Hspec `it "returns expected failure"`, call `withEnvironment "example-cli:local"` with an inline callback containing the command and assertion.
-2. Execute argv `["false"]` through `run` with the image working directory and no environment overrides.
+1. Inside Hspec `it "returns expected failure"`, call `withEnvironment defaultUnkernelOptions` with an inline callback containing the command and assertion.
+2. Execute argv `["false"]` through `run` with the default `/home/user` working directory and no environment overrides.
 3. Compare the actual result with Hspec `shouldReturn` and `Result 1 "" ""`.
 4. Finish cleanup before returning to Hspec, preserving the original callback exception if the example failed.
 
@@ -90,6 +90,6 @@ Verify that a nonzero application result is observable and can be asserted as th
 
 ### Notes
 
-- Application exit code `1` is a normal `Result`, not a Docker or transport error.
-- The scoped helper owns cleanup for its running container and its stopped image lease. The sample does not independently inspect cleanup or container identity.
-- These expectations describe executable assertions, not a claim that Docker acceptance has already passed.
+- Application exit code `1` is a normal `Result`, not an infrastructure or transport error.
+- The scoped helper owns cleanup for its cloned VM and host process. The sample does not independently inspect cleanup or VM identity.
+- These expectations describe executable assertions, not a claim that `unkernel-rs` acceptance has already passed.

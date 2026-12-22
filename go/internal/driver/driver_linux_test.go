@@ -35,7 +35,7 @@ func req(t *testing.T, value any) request {
 }
 func terminalFor(t *testing.T, script string, input any) *terminal {
 	t.Helper()
-	r := req(t, map[string]any{"argv": []string{"/bin/sh", "-c", script}, "input": input, "timeout": 5})
+	r := req(t, map[string]any{"argv": []string{"/bin/sh", "-c", script}, "input": input, "timeout": 30})
 	terminal, err := newTerminal(r)
 	if err != nil {
 		t.Fatal(err)

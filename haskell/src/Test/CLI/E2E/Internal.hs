@@ -1,35 +1,39 @@
 {-# LANGUAGE DeriveDataTypeable #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
--- closeManager is intentional: cancellation must not wait for GC to close owned resources.
-{-# OPTIONS_GHC -Wno-deprecations #-}
 module Test.CLI.E2E.Internal where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent.MVar
+  ( MVar
+  , modifyMVar
+  , modifyMVar_
+  , newEmptyMVar
+  , takeMVar
+  , withMVar
+  )
 import Control.Exception
-import Control.Monad (unless, when)
+import Control.Monad (when)
 import Data.Aeson hiding (Result)
+import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser, parseEither)
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as B8
 import qualified Data.ByteString.Lazy as LBS
-import Data.IORef
-import Data.List (isPrefixOf, isInfixOf)
+import Data.IORef (IORef, atomicModifyIORef')
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Typeable (Typeable)
-import Data.Word (Word64)
+import Data.Word (Word64, Word8)
 import GHC.Clock (getMonotonicTimeNSec)
-import Network.HTTP.Client hiding (host, path)
-import Network.HTTP.Types
-import qualified Network.Socket as NS
-import qualified Network.Socket.ByteString as NSB
-import System.Environment (lookupEnv)
+import System.IO (Handle, hFlush)
 import System.Timeout (timeout)
 
--- Output has no exit code until successful exec inspection.
+-- Output has no exit code when execution fails or ends by signal.
 data Output = Output { capturedStdout :: BS.ByteString, capturedStderr :: BS.ByteString }
   deriving (Eq, Show)
+
 data E2EError
   = InvalidInput String
   | Infrastructure String
@@ -41,13 +45,27 @@ instance Exception E2EError
 
 data Command = Command { args :: [String], workingDir :: Maybe String, env :: [String] }
   deriving (Eq, Show)
+
 data Result = Result { exitCode :: Int, stdout :: BS.ByteString, stderr :: BS.ByteString }
   deriving (Eq, Show)
-data Engine = Engine Manager String
+
 newtype Deadline = Deadline Word64
 
-data Environment = Environment Engine String Deadline (IORef Bool)
--- Bound to one environment. The private staged executable is removed with its container.
+data PendingState = PendingState
+  { pendingRequests :: Map.Map Int (MVar (Either E2EError Value))
+  , pendingFailure :: Maybe E2EError
+  }
+
+data UnkernelHost = UnkernelHost
+  { hostStdin :: Handle
+  , hostWriteLock :: MVar ()
+  , hostPending :: MVar PendingState
+  , hostNextID :: IORef Int
+  }
+
+data Environment = Environment UnkernelHost String Deadline (IORef Bool)
+
+-- Bound to one environment. The private staged executable is removed with its VM.
 data Driver = Driver Environment FilePath
 
 validateCommand :: Command -> IO ()
@@ -55,6 +73,9 @@ validateCommand c = do
   case args c of
     [] -> throwIO (InvalidInput "argv must contain an executable")
     "" : _ -> throwIO (InvalidInput "executable must not be empty")
+    _ -> pure ()
+  case workingDir c of
+    Just "" -> throwIO (InvalidInput "working directory must not be empty")
     _ -> pure ()
   mapM_ validateString (args c ++ maybe [] (:[]) (workingDir c) ++ env c)
 
@@ -73,125 +94,138 @@ bounded (Deadline deadline) action = do
   result <- timeout (fromIntegral ((deadline - now) `div` 1000)) action
   maybe (throwIO (DeadlineExceeded (Output BS.empty BS.empty))) pure result
 
-withEngine :: (Engine -> IO a) -> IO a
-withEngine action = do
-  host <- lookupEnv "DOCKER_HOST"
-  tls <- lookupEnv "DOCKER_TLS_VERIFY"
-  certificates <- lookupEnv "DOCKER_CERT_PATH"
-  version <- lookupEnv "DOCKER_API_VERSION"
-  when (any (maybe False (not . null)) [tls, certificates]) (throwIO (InvalidInput "Docker TLS is unsupported"))
-  when (maybe False (not . null) version) (throwIO (InvalidInput "DOCKER_API_VERSION is unsupported: this adapter uses unversioned Engine endpoints"))
-  withEngineHost (maybe "unix:///var/run/docker.sock" id host) action
+hostRequest :: UnkernelHost -> Value -> IO Value
+hostRequest host payload = do
+  reqID <- atomicModifyIORef' (hostNextID host) (\n -> (n + 1, n))
+  respVar <- newEmptyMVar
+  registered <- modifyMVar (hostPending host) $ \st ->
+    case pendingFailure st of
+      Just err -> pure (st, Left err)
+      Nothing -> pure (st { pendingRequests = Map.insert reqID respVar (pendingRequests st) }, Right ())
+  case registered of
+    Left err -> throwIO err
+    Right () -> do
+      let unregister = modifyMVar_ (hostPending host) $ \st ->
+            pure (st { pendingRequests = Map.delete reqID (pendingRequests st) })
+          reqObj = case payload of
+            Object km -> Object (KM.insert "id" (toJSON reqID) km)
+            _ -> object ["id" .= reqID]
+          encoded = LBS.toStrict (encode reqObj) <> "\n"
+      (`onException` unregister) $ do
+        withMVar (hostWriteLock host) $ \_ -> do
+          BS.hPut (hostStdin host) encoded
+          hFlush (hostStdin host)
+        res <- takeMVar respVar
+        either throwIO pure res
 
-withEngineHost :: String -> (Engine -> IO a) -> IO a
-withEngineHost endpoint action = do
-  (settings, base) <- if "unix://" `isPrefixOf` endpoint
-    then do
-      let socketPath = drop 7 endpoint
-      validateString socketPath
-      unless ("/" `isPrefixOf` socketPath) (throwIO (InvalidInput "Unix socket path must be absolute"))
-      let connectUnix _ _ _ = bracketOnError (NS.socket NS.AF_UNIX NS.Stream NS.defaultProtocol) NS.close $ \sock -> do
-            NS.connect sock (NS.SockAddrUnix socketPath)
-            makeConnection (NSB.recv sock 32768) (NSB.sendAll sock) (NS.close sock)
-      pure (defaultManagerSettings { managerRawConnection = pure connectUnix }, "http://localhost")
-    else if "tcp://" `isPrefixOf` endpoint || "http://" `isPrefixOf` endpoint
-      then pure (defaultManagerSettings, if "tcp://" `isPrefixOf` endpoint then "http://" ++ drop 6 endpoint else endpoint)
-      else throwIO (InvalidInput "Supported DOCKER_HOST schemes: unix, tcp, http. TLS is unsupported")
-  -- No proxy or pooled connections may retain an exec socket after cancellation.
-  bracket (newManager (managerSetProxy noProxy settings)) closeManager $ \manager -> action (Engine manager base)
-
-encodeSegment :: String -> String
-encodeSegment = B8.unpack . urlEncode True . TE.encodeUtf8 . T.pack
-
-request :: Engine -> Method -> String -> LBS.ByteString -> IO Request
-request (Engine _ base) verb path body = do
-  initial <- parseRequest (base ++ path)
-  pure initial { method = verb, requestBody = RequestBodyLBS body,
-    requestHeaders = [(hContentType, if verb == "PUT" && "/archive?" `isInfixOf` path then "application/x-tar" else "application/json"), (hConnection, "close"), ("Accept-Encoding", "identity")],
-    responseTimeout = responseTimeoutNone, checkResponse = \_ _ -> pure (), redirectCount = 0 }
-
-withResponseBody :: Engine -> Method -> String -> LBS.ByteString -> (Response BodyReader -> IO a) -> IO a
-withResponseBody engine@(Engine manager _) verb path body action = do
-  req <- request engine verb path body
-  withResponse req manager $ \response -> do
-    let code = statusCode (responseStatus response)
-    unless (code >= 200 && code < 300) $ do
-      diagnostic <- brConsume (responseBody response)
-      throwIO (Infrastructure (verbString ++ " " ++ path ++ ": HTTP " ++ show code ++ " " ++ show (BS.concat diagnostic)))
-    action response
-  where verbString = B8.unpack verb
-
-bytesRequest :: Engine -> Method -> String -> LBS.ByteString -> IO BS.ByteString
-bytesRequest engine verb path body = withResponseBody engine verb path body (fmap BS.concat . brConsume . responseBody)
-
-jsonRequest :: Engine -> Method -> String -> Value -> (Value -> Parser a) -> IO a
-jsonRequest engine verb path body parser = do
-  bytes <- bytesRequest engine verb path (encode body)
-  value <- either (throwIO . Infrastructure . ("JSON decode: " ++)) pure (eitherDecodeStrict' bytes)
-  either (throwIO . Infrastructure . ("JSON structure: " ++)) pure (parseEither parser value)
-
-identifier :: Value -> Parser String
-identifier = withObject "ID" $ \o -> do
-  ident <- o .: "Id"
-  if null ident then fail "empty Docker identifier" else pure ident
-
--- Handles arbitrary chunk boundaries and records even a truncated frame payload.
-demux :: IO BS.ByteString -> IORef Output -> IO ()
-demux next outputs = loop BS.empty
+parseEnvEntries :: [String] -> IO (Map.Map String String)
+parseEnvEntries entries = Map.fromList <$> mapM splitEntry entries
   where
-    fill count buffer
-      | BS.length buffer >= count = pure buffer
-      | otherwise = do
-          chunk <- next
-          if BS.null chunk then pure buffer else fill count (buffer <> chunk)
-    loop pending = do
-      headerAndRest <- fill 8 pending
-      if BS.null headerAndRest then pure () else do
-        when (BS.length headerAndRest < 8) (throwIO (Infrastructure "truncated exec frame header"))
-        let (header, rest) = BS.splitAt 8 headerAndRest
-            stream = BS.index header 0
-            size = BS.foldl' (\n b -> n * 256 + fromIntegral b) (0 :: Word64) (BS.drop 4 header)
-        unless ((stream == 1 || stream == 2) && BS.take 3 (BS.drop 1 header) == BS.replicate 3 0)
-          (throwIO (Infrastructure "invalid exec stream frame"))
-        consume stream size rest
-    append stream chunk = modifyIORef' outputs $ \o -> if stream == 1
-      then o { capturedStdout = capturedStdout o <> chunk }
-      else o { capturedStderr = capturedStderr o <> chunk }
-    consume stream remaining pending
-      | remaining == 0 = loop pending
-      | BS.null pending = do
-          chunk <- next
-          when (BS.null chunk) (throwIO (Infrastructure "truncated exec frame payload"))
-          consume stream remaining chunk
-      | otherwise = do
-          let count = fromIntegral (min remaining (fromIntegral (BS.length pending)))
-              (payload, rest) = BS.splitAt count pending
-          append stream payload
-          consume stream (remaining - fromIntegral count) rest
+    splitEntry entry = case break (== '=') entry of
+      ("", _) -> throwIO (InvalidInput "environment entry must have a nonempty key")
+      (k, '=' : v) -> pure (k, v)
+      _ -> throwIO (InvalidInput ("environment entry must be KEY=VALUE: " ++ entry))
+
+execRaw :: Environment -> Command -> Maybe BS.ByteString -> IO Result
+execRaw (Environment host vmId deadline _) command mStdin = do
+  validateCommand command
+  envMap <- parseEnvEntries (env command)
+  let baseFields =
+        [ "op" .= ("exec" :: String)
+        , "vmId" .= vmId
+        , "args" .= args command
+        , "env" .= envMap
+        ]
+      cwdField = maybe [] (\d -> ["cwd" .= d]) (workingDir command)
+      stdinField = maybe [] (\b -> ["stdinBase64" .= TE.decodeUtf8 (encodeBase64 b)]) mStdin
+      execute = do
+        val <- bounded deadline (hostRequest host (object (baseFields ++ cwdField ++ stdinField)))
+        (mCode, mSignal, outB64, errB64) <- either (throwIO . Infrastructure . ("exec response: " ++)) pure (parseEither parseExec val)
+        outBytes <- either (throwIO . Infrastructure . ("stdout base64: " ++)) pure (decodeBase64 (TE.encodeUtf8 outB64))
+        errBytes <- either (throwIO . Infrastructure . ("stderr base64: " ++)) pure (decodeBase64 (TE.encodeUtf8 errB64))
+        case mCode of
+          Just code -> pure (Result code outBytes errBytes)
+          Nothing ->
+            let reason = Infrastructure ("command terminated by signal " ++ maybe "unknown" show mSignal)
+             in throwIO (ExecutionFailed (toException reason) (Output outBytes errBytes))
+  execute `catch` \(failure :: SomeException) ->
+    case fromException failure of
+      Just (_ :: SomeAsyncException) -> throwIO failure
+      Nothing -> case fromException failure of
+        Just (DeadlineExceeded _) -> throwIO failure
+        Just (InvalidInput _) -> throwIO failure
+        Just (ExecutionFailed _ _) -> throwIO failure
+        _ -> throwIO (ExecutionFailed failure (Output BS.empty BS.empty))
+  where
+    parseExec :: Value -> Parser (Maybe Int, Maybe Int, T.Text, T.Text)
+    parseExec = withObject "ExecResponse" $ \o ->
+      (,,,)
+        <$> o .:? "exitCode"
+        <*> o .:? "signal"
+        <*> o .:? "stdoutBase64" .!= T.empty
+        <*> o .:? "stderrBase64" .!= T.empty
 
 run :: Environment -> Command -> IO Result
-run (Environment engine container deadline _) command = do
-  validateCommand command
-  outputs <- newIORef (Output BS.empty BS.empty)
-  let execute = bounded deadline $ do
-        exec <- jsonRequest engine "POST" ("/containers/" ++ encodeSegment container ++ "/exec")
-          (object ["Cmd" .= args command, "WorkingDir" .= maybe "" id (workingDir command), "Env" .= env command,
-            "AttachStdout" .= True, "AttachStderr" .= True, "Tty" .= False]) identifier
-        withResponseBody engine "POST" ("/exec/" ++ encodeSegment exec ++ "/start")
-          (encode (object ["Detach" .= False, "Tty" .= False])) $ \response ->
-            demux (brRead (responseBody response)) outputs
-        let inspect = do
-              (running, code) <- jsonRequest engine "GET" ("/exec/" ++ encodeSegment exec ++ "/json") Null
-                (withObject "exec inspection" $ \o -> (,) <$> o .: "Running" <*> o .: "ExitCode")
-              if running then threadDelay 100000 >> inspect else do
-                when (code < 0) (throwIO (Infrastructure "invalid exit code"))
-                Output out err <- readIORef outputs
-                pure (Result code out err)
-        inspect
-  execute `catch` \(failure :: SomeException) -> do
-    partial <- readIORef outputs
-    case fromException failure of
-      Just (DeadlineExceeded _) -> throwIO (DeadlineExceeded partial)
-      _ -> case fromException failure :: Maybe SomeAsyncException of
-        Just _ -> throwIO failure
-        Nothing -> throwIO (ExecutionFailed failure partial)
+run environment command = execRaw environment command Nothing
+
+-- | Standard RFC 4648 Base64 encoder (no extra Hackage dependency).
+encodeBase64 :: BS.ByteString -> BS.ByteString
+encodeBase64 bs = BS.pack (go (BS.unpack bs))
+  where
+    alphabet = B8.pack "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    enc :: Int -> Word8
+    enc i = BS.index alphabet i
+    pad :: Word8
+    pad = 61 -- '='
+    go [] = []
+    go [a] =
+      let x = fromIntegral a :: Int
+       in [enc (x `shiftR` 2), enc ((x .&. 0x03) `shiftL` 4), pad, pad]
+    go [a, b] =
+      let x = (fromIntegral a `shiftL` 8) .|. fromIntegral b :: Int
+       in [enc (x `shiftR` 10), enc ((x `shiftR` 4) .&. 0x3F), enc ((x .&. 0x0F) `shiftL` 2), pad]
+    go (a:b:c:rest) =
+      let x = (fromIntegral a `shiftL` 16) .|. (fromIntegral b `shiftL` 8) .|. fromIntegral c :: Int
+       in enc (x `shiftR` 18)
+          : enc ((x `shiftR` 12) .&. 0x3F)
+          : enc ((x `shiftR` 6) .&. 0x3F)
+          : enc (x .&. 0x3F)
+          : go rest
+
+-- | Standard RFC 4648 Base64 decoder.
+decodeBase64 :: BS.ByteString -> Either String BS.ByteString
+decodeBase64 raw =
+  let cleaned = BS.filter (\b -> b /= 10 && b /= 13 && b /= 32 && b /= 9) raw
+   in if BS.length cleaned `mod` 4 /= 0
+        then Left "base64 length must be a multiple of 4"
+        else BS.pack <$> go (BS.unpack cleaned)
+  where
+    dec :: Word8 -> Either String Int
+    dec w
+      | w >= 65 && w <= 90 = Right (fromIntegral (w - 65))
+      | w >= 97 && w <= 122 = Right (fromIntegral (w - 71))
+      | w >= 48 && w <= 57 = Right (fromIntegral (w + 4))
+      | w == 43 = Right 62
+      | w == 47 = Right 63
+      | otherwise = Left ("invalid base64 byte: " ++ show w)
+    go [] = Right []
+    go [a, b, 61, 61] = do
+      va <- dec a
+      vb <- dec b
+      let x = (va `shiftL` 6) .|. vb
+      Right [fromIntegral (x `shiftR` 4)]
+    go [a, b, c, 61] = do
+      va <- dec a
+      vb <- dec b
+      vc <- dec c
+      let x = (va `shiftL` 12) .|. (vb `shiftL` 6) .|. vc
+      Right [fromIntegral (x `shiftR` 10), fromIntegral ((x `shiftR` 2) .&. 0xFF)]
+    go (a:b:c:d:rest) = do
+      va <- dec a
+      vb <- dec b
+      vc <- dec c
+      vd <- dec d
+      let x = (va `shiftL` 18) .|. (vb `shiftL` 12) .|. (vc `shiftL` 6) .|. vd
+      tailBytes <- go rest
+      Right (fromIntegral (x `shiftR` 16) : fromIntegral ((x `shiftR` 8) .&. 0xFF) : fromIntegral (x .&. 0xFF) : tailBytes)
+    go _ = Left "truncated base64 quantum"
