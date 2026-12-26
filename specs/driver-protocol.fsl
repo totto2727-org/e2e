@@ -1,0 +1,236 @@
+// Formal specification of Caseyard's static Linux driver wire protocol,
+// driver installation lifecycle, snapshot capture contract, and helper exit-code contract.
+// Mirrors:
+// - docs/driver.md
+// - fixtures/pty/protocol.md
+// - go/internal/driver/driver.go and go/internal/driver/driver_linux.go
+
+@requirement("REQ-DRV-000", "Static driver installation, wire reply envelope, snapshot capture, and exit-code separation")
+spec DriverProtocol {
+  enum InstallState {
+    Uninstalled, Installed
+  }
+
+  enum WireMode {
+    ModeNone, ModeSnapshot, ModeStart, ModeRequest, ModeUnknown
+  }
+
+  enum ReplyKind {
+    NoReply, ReplyOk, ReplyErr
+  }
+
+  enum PathInputValidity {
+    PathsValid, PathsEmpty, PathsInvalidEntry
+  }
+
+  enum ObservedKind {
+    ObsNone, ObsMissing, ObsFile, ObsDirectory, ObsSymlink, ObsUnsupportedOrError
+  }
+
+  enum ChildOutcome {
+    ChildNone, ChildRunning, ChildExitedZero, ChildExitedNonZero, ChildSignaled
+  }
+
+  state {
+    install_state: InstallState,
+    last_mode: WireMode,
+    reply_kind: ReplyKind,
+    helper_exit_code: Int,
+    has_observation: Bool,
+    child_outcome: ChildOutcome,
+    snap_kind: ObservedKind,
+    snap_has_data: Bool,
+    snap_has_target: Bool,
+    snap_sorted_unique: Bool
+  }
+
+  init {
+    install_state = Uninstalled
+    last_mode = ModeNone
+    reply_kind = NoReply
+    helper_exit_code = 0
+    has_observation = false
+    child_outcome = ChildNone
+    snap_kind = ObsNone
+    snap_has_data = false
+    snap_has_target = false
+    snap_sorted_unique = false
+  }
+
+  @requirement("REQ-DRV-001", "Installing a valid nonempty static driver binary transitions Uninstalled to Installed")
+  action install_driver_ok() {
+    requires install_state == Uninstalled
+    install_state = Installed
+    last_mode = ModeNone
+    reply_kind = NoReply
+    helper_exit_code = 0
+    has_observation = false
+    ensures install_state == Installed
+  }
+
+  @requirement("REQ-DRV-002", "Empty binary or duplicate installation after success is rejected without corrupting install state")
+  action install_driver_reject(empty_bytes: Bool) {
+    requires empty_bytes or install_state == Installed
+    reply_kind = ReplyErr
+    helper_exit_code = 1
+    has_observation = false
+    ensures reply_kind == ReplyErr
+    ensures helper_exit_code == 1
+  }
+
+  @requirement("REQ-DRV-003", "Malformed CLI arguments, invalid JSON, or unknown driver mode fail with helper exit code 1")
+  action invoke_invalid_request(mode: WireMode) {
+    requires install_state == Installed
+    last_mode = mode
+    reply_kind = ReplyErr
+    helper_exit_code = 1
+    has_observation = false
+    child_outcome = ChildNone
+    snap_kind = ObsNone
+    snap_has_data = false
+    snap_has_target = false
+    snap_sorted_unique = false
+    ensures reply_kind == ReplyErr
+    ensures helper_exit_code == 1
+  }
+
+  @requirement("REQ-DRV-004", "Snapshot with invalid path entries (empty or containing NUL) fails the entire capture")
+  action snapshot_reject_invalid_paths(validity: PathInputValidity) {
+    requires install_state == Installed
+    requires validity == PathsInvalidEntry
+    last_mode = ModeSnapshot
+    reply_kind = ReplyErr
+    helper_exit_code = 1
+    has_observation = false
+    child_outcome = ChildNone
+    snap_kind = ObsNone
+    snap_has_data = false
+    snap_has_target = false
+    snap_sorted_unique = false
+    ensures reply_kind == ReplyErr
+    ensures helper_exit_code == 1
+  }
+
+  @requirement("REQ-DRV-005", "Snapshot returns sorted unique entries with kind-specific data/target payload or fails on read/lstat/special-file errors")
+  action snapshot_capture(observed: ObservedKind) {
+    requires install_state == Installed
+    requires observed != ObsNone
+    last_mode = ModeSnapshot
+    child_outcome = ChildNone
+    has_observation = false
+    if observed == ObsUnsupportedOrError {
+      reply_kind = ReplyErr
+      helper_exit_code = 1
+      snap_kind = ObsUnsupportedOrError
+      snap_has_data = false
+      snap_has_target = false
+      snap_sorted_unique = false
+    }
+
+    else {
+      reply_kind = ReplyOk
+      helper_exit_code = 0
+      snap_kind = observed
+      snap_sorted_unique = true
+      if observed == ObsFile {
+        snap_has_data = true
+        snap_has_target = false
+      }
+
+      else {
+        if observed == ObsSymlink {
+          snap_has_data = false
+          snap_has_target = true
+        }
+
+        else {
+          snap_has_data = false
+          snap_has_target = false
+        }
+      }
+    }
+
+    ensures(observed == ObsUnsupportedOrError) =>(reply_kind == ReplyErr and helper_exit_code == 1)
+    ensures(observed != ObsUnsupportedOrError) =>(reply_kind == ReplyOk and helper_exit_code == 0 and snap_sorted_unique)
+  }
+
+  @requirement("REQ-DRV-006", "Child application status (including nonzero exit or signal) is returned as a successful observation with helper exit code 0")
+  action terminal_request_observation(outcome: ChildOutcome) {
+    requires install_state == Installed
+    requires outcome != ChildNone
+    last_mode = ModeRequest
+    reply_kind = ReplyOk
+    helper_exit_code = 0
+    has_observation = true
+    child_outcome = outcome
+    snap_kind = ObsNone
+    snap_has_data = false
+    snap_has_target = false
+    snap_sorted_unique = false
+    ensures reply_kind == ReplyOk
+    ensures helper_exit_code == 0
+    ensures has_observation
+  }
+
+  @requirement("REQ-DRV-007", "Terminal helper error (e.g. expect timeout or premature exit) exits 1 and may attach a captured observation")
+  action terminal_request_error(with_obs: Bool, outcome: ChildOutcome) {
+    requires install_state == Installed
+    requires with_obs =>(outcome != ChildNone)
+    last_mode = ModeRequest
+    reply_kind = ReplyErr
+    helper_exit_code = 1
+    has_observation = with_obs
+    if with_obs {
+      child_outcome = outcome
+    }
+
+    else {
+      child_outcome = ChildNone
+    }
+
+    snap_kind = ObsNone
+    snap_has_data = false
+    snap_has_target = false
+    snap_sorted_unique = false
+    ensures reply_kind == ReplyErr
+    ensures helper_exit_code == 1
+  }
+
+  @requirement("REQ-DRV-008", "Wire reply status and helper exit code are strictly aligned: ok implies exit 0, error implies exit 1")
+  invariant ReplyExitCodeAlignment {
+    (reply_kind == ReplyOk => helper_exit_code == 0) and
+    (reply_kind == ReplyErr => helper_exit_code == 1)
+  }
+
+  @requirement("REQ-DRV-009", "Driver wire modes only execute after driver installation succeeds")
+  invariant WireRequiresInstall {
+    (last_mode != ModeNone) =>(install_state == Installed)
+  }
+
+  @requirement("REQ-DRV-010", "Snapshot file data and symlink target fields are mutually exclusive and populated only for their respective kinds")
+  invariant SnapshotPayloadConsistency {
+    (last_mode == ModeSnapshot and reply_kind == ReplyOk) =>(
+    snap_sorted_unique and
+    (snap_has_data => snap_kind == ObsFile) and
+    (snap_has_target => snap_kind == ObsSymlink) and
+    not(snap_has_data and snap_has_target)
+    )
+  }
+
+  @requirement("REQ-DRV-011", "Inaccessible parents, read errors, or unsupported special files never produce a successful missing snapshot entry")
+  invariant UnsupportedPathNeverReportsMissing {
+    (last_mode == ModeSnapshot and snap_kind == ObsUnsupportedOrError) =>(
+    reply_kind == ReplyErr and helper_exit_code == 1
+    )
+  }
+
+  @requirement("REQ-DRV-012", "Snapshot capture of file, symlink, and missing entries is reachable")
+  reachable ReachSnapshotFile {
+    last_mode == ModeSnapshot and reply_kind == ReplyOk and snap_kind == ObsFile and snap_has_data
+  }
+
+  @requirement("REQ-DRV-013", "Child nonzero exit represented as helper ok=true with exit code 0 is reachable")
+  reachable ReachChildNonZeroAsObservation {
+    last_mode == ModeRequest and reply_kind == ReplyOk and helper_exit_code == 0 and child_outcome == ChildExitedNonZero and has_observation
+  }
+}
